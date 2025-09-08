@@ -1,5 +1,20 @@
 // Content script loaded - AI Scrum Chrome Extension
 
+// Inject audio mixer script into page context IMMEDIATELY
+(function injectAudioMixer() {
+  const script = document.createElement('script');
+  script.src = chrome.runtime.getURL('audio-mixer.js');
+  script.onload = function() {
+    console.log('[AI-Scrum] Audio mixer script injected successfully');
+    this.remove();
+  };
+  script.onerror = function() {
+    console.error('[AI-Scrum] Failed to inject audio mixer script');
+    this.remove();
+  };
+  (document.head || document.documentElement).appendChild(script);
+})();
+
 const BACKEND_URL = "http://localhost:8000";
 
 let remoteAudioElement = null;
@@ -108,6 +123,27 @@ function createPopupHTML() {
         <div class="ai-scrum-indicator ready"></div>
       </div>
       
+      <!-- Audio Mixer Status -->
+      <div class="ai-scrum-mixer-status">
+        <div class="section-title">🎵 Audio Streaming</div>
+        <div class="mixer-status-display">
+          <div class="mixer-status-item">
+            <span class="mixer-status-icon">🎤</span>
+            <span class="mixer-status-text" id="mixer-status-text">Preparing audio mixer...</span>
+          </div>
+          <div class="mixer-volume-controls" id="mixer-volume-controls" style="display: none;">
+            <div class="volume-control">
+              <label>Your Voice: <span id="mic-volume-value">80%</span></label>
+              <input type="range" id="mic-volume-slider" min="0" max="100" value="80" class="volume-slider">
+            </div>
+            <div class="volume-control">
+              <label>AI Voice: <span id="ai-volume-value">60%</span></label>
+              <input type="range" id="ai-volume-slider" min="0" max="100" value="60" class="volume-slider">
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Microphone Status (Hidden but functional) -->
       <!-- These elements are hidden from the UI but still functional for internal microphone status tracking -->
       <div class="ai-scrum-microphone-status" style="display: none;">
@@ -316,7 +352,7 @@ function loadPopupStyles() {
   link.rel = 'stylesheet';
   link.type = 'text/css';
   link.href = chrome.runtime.getURL('content.css');
-  document.head.appendChild(link);
+  (document.head || document.documentElement).appendChild(link);
 }
 
 // Build dynamic system message for AI
@@ -436,7 +472,52 @@ function createRemoteAudioElement() {
     remoteAudioElement.autoplay = true;
     remoteAudioElement.style.display = "none";
     document.body.appendChild(remoteAudioElement);
-    // Remote audio element created
+    
+    // Connect to audio mixer for streaming to all participants
+    connectAIAudioToMixer();
+    console.log('[AI-Scrum] Remote audio element created and connected to mixer');
+  }
+}
+
+// Connect AI audio to the mixer for streaming to all participants
+function connectAIAudioToMixer() {
+  // Wait for audio mixer to be available
+  const connectToMixer = () => {
+    if (window.AIScrumAudioMixer && window.AIScrumAudioMixer.api) {
+      const mixer = window.AIScrumAudioMixer.api;
+      
+      // Connect the AI audio element to the mixer
+      const connected = mixer.connectAIAudio(remoteAudioElement);
+      if (connected) {
+        console.log('[AI-Scrum] AI audio connected to mixer successfully');
+        
+        // Set optimal volume levels for mixing
+        mixer.setVolumes(0.8, 0.6); // Mic: 80%, AI: 60%
+        
+        return true;
+      } else {
+        console.error('[AI-Scrum] Failed to connect AI audio to mixer');
+        return false;
+      }
+    }
+    return false;
+  };
+  
+  // Try to connect immediately
+  if (!connectToMixer()) {
+    // If not available, wait and retry
+    let attempts = 0;
+    const maxAttempts = 50; // 5 seconds max wait
+    
+    const retryConnection = setInterval(() => {
+      attempts++;
+      if (connectToMixer() || attempts >= maxAttempts) {
+        clearInterval(retryConnection);
+        if (attempts >= maxAttempts) {
+          console.error('[AI-Scrum] Timeout waiting for audio mixer to become available');
+        }
+      }
+    }, 100);
   }
 }
 
@@ -710,7 +791,10 @@ function updatePopupMicrophoneStatus(status) {
   const micIcon = popup.querySelector('.mic-icon');
 
   if (micText) {
-    micText.textContent = `Microphone: ${status}`;
+    // Include mixer status in microphone status
+    const mixerStatus = getAudioMixerStatus();
+    const statusText = mixerStatus.isActive ? `${status} (Mixed)` : status;
+    micText.textContent = `Microphone: ${statusText}`;
   }
 
   if (micIcon) {
@@ -731,6 +815,32 @@ function updatePopupMicrophoneStatus(status) {
         micIcon.textContent = '🎤';
     }
   }
+}
+
+// Get audio mixer status
+function getAudioMixerStatus() {
+  if (window.AIScrumAudioMixer && window.AIScrumAudioMixer.api) {
+    return {
+      isAvailable: true,
+      isActive: window.AIScrumAudioMixer.isMixingEnabled,
+      state: window.AIScrumAudioMixer.api.getState()
+    };
+  }
+  return {
+    isAvailable: false,
+    isActive: false,
+    state: null
+  };
+}
+
+// Control audio mixer settings
+function setAudioMixerVolumes(micVolume, aiVolume) {
+  if (window.AIScrumAudioMixer && window.AIScrumAudioMixer.api) {
+    window.AIScrumAudioMixer.api.setVolumes(micVolume, aiVolume);
+    console.log('[AI-Scrum] Audio mixer volumes updated:', { mic: micVolume, ai: aiVolume });
+    return true;
+  }
+  return false;
 }
 
 // Function to update Google Meet mute status display
@@ -1098,6 +1208,30 @@ function setupPopupEventListeners(popup) {
     refreshPopup();
   });
 
+  // Setup volume control event listeners
+  const micVolumeSlider = popup.querySelector('#mic-volume-slider');
+  const aiVolumeSlider = popup.querySelector('#ai-volume-slider');
+  const micVolumeValue = popup.querySelector('#mic-volume-value');
+  const aiVolumeValue = popup.querySelector('#ai-volume-value');
+
+  if (micVolumeSlider && micVolumeValue) {
+    micVolumeSlider.addEventListener('input', (e) => {
+      const value = parseInt(e.target.value);
+      micVolumeValue.textContent = `${value}%`;
+      const aiVolume = parseInt(aiVolumeSlider.value);
+      setAudioMixerVolumes(value / 100, aiVolume / 100);
+    });
+  }
+
+  if (aiVolumeSlider && aiVolumeValue) {
+    aiVolumeSlider.addEventListener('input', (e) => {
+      const value = parseInt(e.target.value);
+      aiVolumeValue.textContent = `${value}%`;
+      const micVolume = parseInt(micVolumeSlider.value);
+      setAudioMixerVolumes(micVolume / 100, value / 100);
+    });
+  }
+
   // Setup minimized state buttons
   const minimizedStartBtn = popup.querySelector('#minimized-start-btn');
   const minimizedStopBtn = popup.querySelector('#minimized-stop-btn');
@@ -1174,6 +1308,58 @@ function updateMicrophoneStatus(status) {
   }
 }
 
+// Update mixer status display
+function updateMixerStatusDisplay() {
+  const popup = document.getElementById('ai-scrum-popup-card');
+  if (!popup) return;
+
+  const statusText = popup.querySelector('#mixer-status-text');
+  const statusIcon = popup.querySelector('.mixer-status-icon');
+  const volumeControls = popup.querySelector('#mixer-volume-controls');
+
+  if (!statusText) return;
+
+  const mixerStatus = getAudioMixerStatus();
+  
+  if (!mixerStatus.isAvailable) {
+    statusText.textContent = 'Audio mixer not available';
+    statusText.className = 'mixer-status-text error';
+    statusIcon.textContent = '❌';
+    if (volumeControls) volumeControls.style.display = 'none';
+    return;
+  }
+
+  const state = mixerStatus.state;
+  if (!state) {
+    statusText.textContent = 'Audio mixer initializing...';
+    statusIcon.textContent = '⏳';
+    if (volumeControls) volumeControls.style.display = 'none';
+    return;
+  }
+
+  if (!state.isInitialized) {
+    statusText.textContent = 'Audio mixer initializing...';
+    statusIcon.textContent = '⏳';
+    if (volumeControls) volumeControls.style.display = 'none';
+    return;
+  }
+
+  if (state.isMixingEnabled) {
+    statusText.textContent = 'AI audio streaming to all participants';
+    statusText.className = 'mixer-status-text streaming';
+    statusIcon.textContent = '🔊';
+  } else {
+    statusText.textContent = 'Ready to stream AI audio';
+    statusText.className = 'mixer-status-text';
+    statusIcon.textContent = '🎤';
+  }
+
+  // Show volume controls when mixer is ready
+  if (volumeControls && isConnected) {
+    volumeControls.style.display = 'block';
+  }
+}
+
 // Start periodic popup updates to ensure UI stays responsive
 function startPeriodicPopupUpdates() {
   // Update popup every 200ms for smooth volume bar animation without excessive CPU usage
@@ -1187,8 +1373,9 @@ function startPeriodicPopupUpdates() {
       }
       updatePopupMicrophoneStatus(status);
     }
-    // Always update Google Meet mute status
+    // Always update Google Meet mute status and mixer status
     updateMeetMuteStatus();
+    updateMixerStatusDisplay();
   }, 200);
 }
 
@@ -1876,6 +2063,51 @@ window.testAIScrumMicrophone = testMicrophone;
 
 // Expose email test function globally for debugging
 window.testGetUserEmail = testGetUserEmail;
+
+// Expose audio mixer test functions for debugging
+window.testAudioMixer = function() {
+  const mixerStatus = getAudioMixerStatus();
+  console.log('[AI-Scrum] Audio Mixer Status:', mixerStatus);
+  
+  if (window.AIScrumAudioMixer) {
+    console.log('[AI-Scrum] Audio Mixer Object:', window.AIScrumAudioMixer);
+    if (window.AIScrumAudioMixer.api) {
+      console.log('[AI-Scrum] Audio Mixer State:', window.AIScrumAudioMixer.api.getState());
+    }
+  }
+  
+  return mixerStatus;
+};
+
+window.testAudioMixerVolumes = function(micVolume = 0.8, aiVolume = 0.6) {
+  const result = setAudioMixerVolumes(micVolume, aiVolume);
+  console.log('[AI-Scrum] Volume test result:', result, { mic: micVolume, ai: aiVolume });
+  return result;
+};
+
+window.testAIAudioConnection = function() {
+  if (remoteAudioElement) {
+    console.log('[AI-Scrum] Remote audio element:', remoteAudioElement);
+    console.log('[AI-Scrum] Remote audio src:', remoteAudioElement.srcObject);
+    console.log('[AI-Scrum] Remote audio ready state:', remoteAudioElement.readyState);
+    connectAIAudioToMixer();
+    return true;
+  } else {
+    console.log('[AI-Scrum] No remote audio element available');
+    return false;
+  }
+};
+
+window.getAudioMixerDebugInfo = function() {
+  if (window.AIScrumAudioMixer && window.AIScrumAudioMixer.api) {
+    const debugInfo = window.AIScrumAudioMixer.api.getDebugInfo();
+    console.log('[AI-Scrum] Audio Mixer Debug Info:', debugInfo);
+    return debugInfo;
+  } else {
+    console.log('[AI-Scrum] Audio mixer not available');
+    return null;
+  }
+};
 
 // Test function to fetch user email using Chrome Identity API
 async function testGetUserEmail() {
