@@ -4,6 +4,10 @@ console.log("[AI SCRUM] Background service worker loaded ✅");
 let peerConnection = null;
 let dataChannel = null;
 let isConnected = false;
+let bridgePc = null;
+let bridgeSessionId = null;
+let aiRemoteTrack = null;
+const BACKEND_BASE = "http://127.0.0.1:8000";
 
 // Listen for messages from content.js
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -12,36 +16,94 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "startBot") {
     console.log("[AI SCRUM] Starting bot for Meet URL:", message.meetUrl);
 
-    // Call your Django backend to start the bot
-    fetch("http://127.0.0.1:8000/start-bot/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ meet_url: message.meetUrl })
-    })
-      .then(response => response.json())
-      .then(data => {
+    (async () => {
+      try {
+        // 1) Create a bridge session to connect extension → bot
+        const createRes = await fetch(`${BACKEND_BASE}/bridge/create-session/`, {
+          method: "POST",
+        });
+        const createData = await createRes.json();
+        bridgeSessionId = createData.session_id;
+        console.log("[Bridge] Created session:", bridgeSessionId);
+
+        // 2) Start the bot with session_id so it can pull offer/answer
+        const startRes = await fetch(`${BACKEND_BASE}/start-bot/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ meet_url: message.meetUrl, session_id: bridgeSessionId })
+        });
+        const data = await startRes.json();
         console.log("[AI SCRUM] Backend response ✅:", data);
         sendResponse({ success: true, data });
-      })
-      .catch(error => {
+      } catch (error) {
         console.error("[AI SCRUM] Backend error ❌:", error);
-        sendResponse({ success: false, error });
-      });
+        sendResponse({ success: false, error: error?.message || String(error) });
+      }
+    })();
 
     // Important: return true to keep sendResponse alive
     return true;
   }
 
   if (message.action === "connectWebRTC") {
-    console.log("[AI SCRUM] Connecting to WebRTC...");
-    connectToAIBot()
-      .then(() => {
-        sendResponse({ success: true, message: "WebRTC connected" });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] WebRTC connection failed:", error);
-        sendResponse({ success: false, error: error.message });
+    console.log("[AI SCRUM] Forwarding WebRTC connect to content script...");
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs[0]) {
+        sendResponse({ success: false, error: "No active tab found" });
+        return;
+      }
+      chrome.tabs.sendMessage(tabs[0].id, { action: "connectWebRTC" }, (resp) => {
+        if (chrome.runtime.lastError) {
+          console.warn("[AI SCRUM] Could not message content:", chrome.runtime.lastError.message);
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        sendResponse(resp || { success: true, message: "WebRTC connect forwarded" });
       });
+    });
+    return true;
+  }
+
+  if (message.action === "aiAudioReadyForBridge") {
+    console.log("[Bridge] Content reports AI audio ready; attempting bridge start");
+    maybeStartBridgeSender();
+    sendResponse && sendResponse({ ok: true });
+    return true;
+  }
+
+  if (message.action === "getBridgeSessionId") {
+    sendResponse({ sessionId: bridgeSessionId || null });
+    return true;
+  }
+
+  // Bridge network helpers for content script (avoid mixed-content/CSP issues)
+  if (message.action === "bridgePostOffer") {
+    (async () => {
+      try {
+        const res = await fetch(`${BACKEND_BASE}/bridge/offer/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: message.sessionId, sdp: message.sdp })
+        });
+        const data = await res.json().catch(() => ({}));
+        sendResponse({ ok: res.ok, status: res.status, data });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || String(e) });
+      }
+    })();
+    return true;
+  }
+
+  if (message.action === "bridgeGetAnswer") {
+    (async () => {
+      try {
+        const res = await fetch(`${BACKEND_BASE}/bridge/answer/?session_id=${encodeURIComponent(message.sessionId)}`);
+        const data = await res.json().catch(() => ({}));
+        sendResponse({ ok: res.ok, status: res.status, data });
+      } catch (e) {
+        sendResponse({ ok: false, error: e?.message || String(e) });
+      }
+    })();
     return true;
   }
 
@@ -103,6 +165,13 @@ async function connectToAIBot() {
     // Handle remote audio stream (AI responses)
     peerConnection.ontrack = (event) => {
       console.log("[WebRTC] Received remote audio track");
+      // Save track for bridge sender
+      try {
+        aiRemoteTrack = event.track;
+        maybeStartBridgeSender();
+      } catch (e) {
+        console.warn("[Bridge] Failed to cache remote track:", e);
+      }
       // We'll handle audio playback in the content script
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         chrome.tabs.sendMessage(tabs[0].id, {
@@ -229,4 +298,60 @@ function handleServerEvent(event) {
       });
     }
   });
+}
+
+// -----------------------
+// Bridge (Extension → Bot)
+// -----------------------
+async function maybeStartBridgeSender() {
+  if (!aiRemoteTrack || !bridgeSessionId || bridgePc) {
+    return;
+  }
+
+  try {
+    console.log("[Bridge] Starting local peer connection to stream AI audio to bot mic");
+    bridgePc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" },
+      ],
+      iceCandidatePoolSize: 10,
+    });
+
+    // Create a MediaStream from the AI remote track and add it as outgoing audio
+    const outboundStream = new MediaStream([aiRemoteTrack]);
+    const [outTrack] = outboundStream.getAudioTracks();
+    bridgePc.addTrack(outTrack, outboundStream);
+
+    // Create offer and push to backend bridge
+    const offer = await bridgePc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+    await bridgePc.setLocalDescription(offer);
+
+    await fetch(`${BACKEND_BASE}/bridge/offer/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: bridgeSessionId, sdp: offer.sdp })
+    });
+
+    // Poll for answer
+    const waitAnswer = async () => {
+      for (let i = 0; i < 120; i++) { // up to ~60s
+        const res = await fetch(`${BACKEND_BASE}/bridge/answer/?session_id=${encodeURIComponent(bridgeSessionId)}`);
+        const data = await res.json();
+        if (data && data.sdp) {
+          await bridgePc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+          console.log("[Bridge] Bot answer set; AI audio is now streaming to bot mic");
+          return true;
+        }
+        await new Promise(r => setTimeout(r, 500));
+      }
+      console.warn("[Bridge] Timed out waiting for bot answer");
+      return false;
+    };
+
+    await waitAnswer();
+  } catch (err) {
+    console.error("[Bridge] Failed to start bridge sender:", err);
+  }
 }

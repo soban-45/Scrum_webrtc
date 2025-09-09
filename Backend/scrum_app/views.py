@@ -23,6 +23,8 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.conf import settings
+from uuid import uuid4
+import threading
 
 
 class EndConversationView(APIView):
@@ -310,22 +312,109 @@ def start_bot(request):
         try:
             body = json.loads(request.body.decode("utf-8"))
             meet_url = body.get("meet_url")
+            session_id = body.get("session_id")
 
             if not meet_url:
                 return JsonResponse({"error": "Missing meetUrl"}, status=400)
 
             # 🔹 Trigger bot runner in background
-            subprocess.Popen([sys.executable, "bot_runner.py", meet_url])
+            args = [sys.executable, "bot_runner.py", meet_url]
+            if session_id:
+                args.append(session_id)
+            subprocess.Popen(args)
 
             return JsonResponse({
                 "status": "ok",
                 "bot_started": True,
-                "meet_url": meet_url
+                "meet_url": meet_url,
+                "session_id": session_id
             })
         except Exception as e:
             return JsonResponse({"error": str(e)}, status=500)
     else:
         return JsonResponse({"error": "Invalid method"}, status=405)
 
+
+
+# ----------------------------
+# Simple in-memory bridge store
+# ----------------------------
+BRIDGE_LOCK = threading.Lock()
+BRIDGE_SESSIONS = {}
+
+
+def _get_or_create_bridge_session(session_id: str):
+    with BRIDGE_LOCK:
+        session = BRIDGE_SESSIONS.get(session_id)
+        if session is None:
+            session = {"offer": None, "answer": None}
+            BRIDGE_SESSIONS[session_id] = session
+        return session
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def bridge_create_session(request):
+    """Create a new bridge session for extension<->bot WebRTC signaling."""
+    new_id = str(uuid4())
+    with BRIDGE_LOCK:
+        BRIDGE_SESSIONS[new_id] = {"offer": None, "answer": None}
+    return JsonResponse({"session_id": new_id})
+
+
+@csrf_exempt
+def bridge_offer(request):
+    """POST: store offer; GET: retrieve offer for a given session_id"""
+    if request.method == "POST":
+        try:
+            data = json.loads(request.body.decode("utf-8"))
+            session_id = data.get("session_id")
+            sdp = data.get("sdp")
+            if not session_id or not sdp:
+                return JsonResponse({"error": "session_id and sdp required"}, status=400)
+            with BRIDGE_LOCK:
+                session = _get_or_create_bridge_session(session_id)
+                session["offer"] = sdp
+                # Reset previous answer when new offer arrives
+                session["answer"] = None
+            return JsonResponse({"ok": True})
+        except Exception as e:
+            return JsonResponse({"error": str(e)}, status=500)
+    else:
+        # GET
+        session_id = request.GET.get("session_id")
+        if not session_id:
+            return JsonResponse({"error": "session_id required"}, status=400)
+        with BRIDGE_LOCK:
+            session = BRIDGE_SESSIONS.get(session_id)
+            offer = session.get("offer") if session else None
+        return JsonResponse({"sdp": offer})
+
+
+@csrf_exempt
+def bridge_answer(request):
+    """POST: store answer; GET: retrieve answer for a given session_id"""
+    if request.method == "POST":
+        try:
+            data = json.loads(request.body.decode("utf-8"))
+            session_id = data.get("session_id")
+            sdp = data.get("sdp")
+            if not session_id or not sdp:
+                return JsonResponse({"error": "session_id and sdp required"}, status=400)
+            with BRIDGE_LOCK:
+                session = _get_or_create_bridge_session(session_id)
+                session["answer"] = sdp
+            return JsonResponse({"ok": True})
+        except Exception as e:
+            return JsonResponse({"error": str(e)}, status=500)
+    else:
+        # GET
+        session_id = request.GET.get("session_id")
+        if not session_id:
+            return JsonResponse({"error": "session_id required"}, status=400)
+        with BRIDGE_LOCK:
+            session = BRIDGE_SESSIONS.get(session_id)
+            answer = session.get("answer") if session else None
+        return JsonResponse({"sdp": answer})
 
 
