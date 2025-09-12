@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio Flow Test</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .log { background: #f0f0f0; padding: 10px; margin: 10px 0; border-radius: 5px; }
+        .error { background: #ffebee; color: #c62828; }
+        .success { background: #e8f5e8; color: #2e7d32; }
+        .info { background: #e3f2fd; color: #1565c0; }
+        button { padding: 10px 20px; margin: 5px; background: #2196f3; color: white; border: none; border-radius: 5px; cursor: pointer; }
+        button:hover { background: #1976d2; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <h1>🎵 Audio Flow Test</h1>
+    <p>This page tests the audio flow from Chrome extension to Voice Assistant</p>
+    
+    <div>
+        <button id="connectBtn">Connect to WebSocket</button>
+        <button id="disconnectBtn" disabled>Disconnect</button>
+        <button id="requestAudioBtn" disabled>Request Audio Stream</button>
+        <button id="clearLogsBtn">Clear Logs</button>
+    </div>
+    
+    <div>
+        <h3>Connection Status:</h3>
+        <div id="status" class="log info">Not connected</div>
+    </div>
+    
+    <div>
+        <h3>Audio Data Received:</h3>
+        <div id="audioStats" class="log">No audio data received yet</div>
+    </div>
+    
+    <div>
+        <h3>Console Logs:</h3>
+        <div id="logs"></div>
+    </div>
+
+    <script>
+        let ws = null;
+        let audioDataCount = 0;
+        let totalBytes = 0;
+        
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const requestAudioBtn = document.getElementById('requestAudioBtn');
+        const clearLogsBtn = document.getElementById('clearLogsBtn');
+        const status = document.getElementById('status');
+        const audioStats = document.getElementById('audioStats');
+        const logs = document.getElementById('logs');
+        
+        function log(message, type = 'info') {
+            const timestamp = new Date().toLocaleTimeString();
+            const logDiv = document.createElement('div');
+            logDiv.className = `log ${type}`;
+            logDiv.innerHTML = `[${timestamp}] ${message}`;
+            logs.appendChild(logDiv);
+            logs.scrollTop = logs.scrollHeight;
+            console.log(`[${timestamp}] ${message}`);
+        }
+        
+        function updateStatus(message, type = 'info') {
+            status.textContent = message;
+            status.className = `log ${type}`;
+        }
+        
+        function updateAudioStats() {
+            audioStats.innerHTML = `
+                <strong>Audio Packets:</strong> ${audioDataCount}<br>
+                <strong>Total Bytes:</strong> ${totalBytes.toLocaleString()}<br>
+                <strong>Average Packet Size:</strong> ${audioDataCount > 0 ? Math.round(totalBytes / audioDataCount) : 0} bytes
+            `;
+        }
+        
+        connectBtn.onclick = () => {
+            log('Connecting to WebSocket server...', 'info');
+            updateStatus('Connecting...', 'info');
+            
+            ws = new WebSocket('ws://localhost:8080/extension-audio');
+            
+            ws.onopen = () => {
+                log('✅ WebSocket connected successfully', 'success');
+                updateStatus('Connected to WebSocket', 'success');
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                requestAudioBtn.disabled = false;
+                
+                // Register as Voice Assistant
+                ws.send(JSON.stringify({
+                    type: 'register_voiceassistant'
+                }));
+                log('📤 Sent registration as Voice Assistant', 'info');
+            };
+            
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    log(`📨 Received message: ${data.type}`, 'info');
+                    
+                    if (data.type === 'extension_connected') {
+                        log('🔌 Extension is connected!', 'success');
+                        updateStatus('Extension connected - Ready for audio', 'success');
+                    }
+                    
+                    else if (data.type === 'audio_stream') {
+                        log(`🎵 Received audio stream - ${data.audioData ? data.audioData.length : 0} bytes`, 'success');
+                        audioDataCount++;
+                        totalBytes += data.audioData ? data.audioData.length : 0;
+                        updateAudioStats();
+                    }
+                    
+                    else if (data.type === 'audio_data') {
+                        log(`🎵 Received audio data - ${data.audioData ? data.audioData.length : 0} bytes`, 'success');
+                        audioDataCount++;
+                        totalBytes += data.audioData ? data.audioData.length : 0;
+                        updateAudioStats();
+                    }
+                    
+                    else if (data.type === 'heartbeat') {
+                        log('💓 Heartbeat received', 'info');
+                    }
+                    
+                    else if (data.type === 'error') {
+                        log(`❌ Error: ${data.message}`, 'error');
+                    }
+                    
+                    else {
+                        log(`📨 Unknown message type: ${data.type}`, 'info');
+                    }
+                    
+                } catch (error) {
+                    log(`❌ Error parsing message: ${error.message}`, 'error');
+                }
+            };
+            
+            ws.onerror = (error) => {
+                log(`❌ WebSocket error: ${error}`, 'error');
+                updateStatus('Connection error', 'error');
+            };
+            
+            ws.onclose = (event) => {
+                log(`❌ WebSocket closed - Code: ${event.code}, Reason: ${event.reason}`, 'error');
+                updateStatus('Disconnected', 'error');
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                requestAudioBtn.disabled = true;
+            };
+        };
+        
+        disconnectBtn.onclick = () => {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        };
+        
+        requestAudioBtn.onclick = () => {
+            if (ws) {
+                log('📤 Requesting audio stream from extension...', 'info');
+                ws.send(JSON.stringify({
+                    type: 'request_audio_stream'
+                }));
+            }
+        };
+        
+        clearLogsBtn.onclick = () => {
+            logs.innerHTML = '';
+            audioDataCount = 0;
+            totalBytes = 0;
+            updateAudioStats();
+        };
+        
+        // Auto-connect on page load
+        window.onload = () => {
+            log('🚀 Audio Flow Test page loaded', 'info');
+            log('Click "Connect to WebSocket" to start testing', 'info');
+        };
+    </script>
+</body>
+</html>

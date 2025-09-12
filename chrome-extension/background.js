@@ -1,264 +1,183 @@
-
-console.log("[AI SCRUM] Background service worker loaded ✅");
-
-const BACKEND_URL = "http://localhost:8000";
+// Simple Scrum Chrome Extension Background Script
+console.log("[SCRUM] Background service worker loaded ✅");
 
 // Listen for messages from content.js
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  console.log("[AI SCRUM] Message received:", message);
-
-  // Get user email using Chrome Identity API
-  if (message.action === "GET_USER_EMAIL") {
-    console.log("[AI SCRUM] 🔍 Fetching user email using Chrome Identity API...");
-    
-    try {
-      chrome.identity.getProfileUserInfo(
-        { accountStatus: "ANY" },
-        (userInfo) => {
-          if (chrome.runtime.lastError) {
-            console.error("[AI SCRUM] ❌ Error getting user email:", chrome.runtime.lastError);
-            sendResponse({
-              success: false,
-              error: chrome.runtime.lastError.message,
-            });
-          } else if (userInfo.email) {
-            console.log("[AI SCRUM] ✅ User email fetched successfully:", userInfo.email);
-            sendResponse({ success: true, email: userInfo.email });
-          } else {
-            console.log("[AI SCRUM] ⚠️ No email available in user profile");
-            sendResponse({ 
-              success: false, 
-              error: "No email available - user may not be signed into Chrome with Google account"
-            });
-          }
-        },
-      );
-    } catch (error) {
-      console.error("[AI SCRUM] ❌ Exception in getUserEmail:", error);
-      sendResponse({ success: false, error: error.message });
-    }
-    
-    return true; // Keep message channel open for async response
-  }
-
+  console.log("[SCRUM] Message received:", message);
+  
   // PING handler for testing
   if (message.action === "PING") {
-    console.log("[AI SCRUM] 🏓 PING received - extension is alive!");
-    sendResponse({ success: true, message: "AI Scrum extension is responding!" });
+    console.log("[SCRUM] 🏓 PING received - extension is alive!");
+    sendResponse({ success: true, message: "Scrum extension is responding!" });
     return false; // Synchronous response
   }
-
-  // Backend API calls
-  if (message.action === "fetchProjects") {
-    console.log("[AI SCRUM] Fetching projects for email:", message.email);
-    
-    fetch(`${BACKEND_URL}/projects/?email=${encodeURIComponent(message.email.trim())}`)
-      .then(response => {
-        if (!response.ok) {
-          return response.json().then(errorData => {
-            throw new Error(errorData.error || 'Failed to fetch projects');
-          });
+  
+  // Start tab capture via desktop picker (tab + audio)
+  if (message.action === "START_TAB_CAPTURE") {
+    try {
+      const sources = ["tab", "audio"];
+      const targetTab = sender && sender.tab ? sender.tab : undefined;
+      
+      chrome.desktopCapture.chooseDesktopMedia(sources, targetTab, (streamId, options) => {
+        if (!streamId) {
+          console.warn("[SCRUM] User canceled tab capture picker or no streamId returned");
+          sendResponse({ success: false, error: "CANCELED" });
+          return;
         }
-        return response.json();
-      })
-      .then(data => {
-        console.log("[AI SCRUM] Projects fetched ✅:", data.length, "projects");
-        sendResponse({ success: true, data });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] Fetch projects error ❌:", error);
-        sendResponse({ success: false, error: error.message });
+        console.log("[SCRUM] Received streamId from picker", { hasAudio: options && options.canRequestAudioTrack });
+        sendResponse({ success: true, streamId, options });
       });
-    
-    return true; // async
+      return true; // async response
+    } catch (err) {
+      console.error("[SCRUM] Failed to start tab capture:", err);
+      sendResponse({ success: false, error: String(err) });
+      return false;
+    }
   }
 
-  if (message.action === "fetchProjectDetails") {
-    console.log("[AI SCRUM] Fetching project details for ID:", message.projectId);
+  // Handle Google Meet tab capture for audio analysis
+  if (message.action === 'captureGoogleMeetTab') {
+    console.log('[SCRUM] Capturing Google Meet tab audio...');
     
-    fetch(`${BACKEND_URL}/projects/?project_id=${message.projectId}`)
-      .then(response => {
-        if (!response.ok) {
-          throw new Error(`Failed to fetch project details: ${response.status}`);
-        }
-        return response.json();
-      })
-      .then(data => {
-        console.log("[AI SCRUM] Project details fetched ✅:", data.project_name);
-        sendResponse({ success: true, data });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] Fetch project details error ❌:", error);
-        sendResponse({ success: false, error: error.message });
+    // Get the sender tab (the Google Meet tab)
+    const tabId = sender.tab?.id;
+    const tabUrl = sender.tab?.url;
+    
+    if (!tabId || !tabUrl) {
+      console.error('[SCRUM] No tab information available');
+      sendResponse({ 
+        success: false, 
+        error: 'No tab information available' 
       });
-    
-    return true; // async
-  }
+      return;
+    }
 
-  if (message.action === "fetchAllLastStandups") {
-    console.log("[AI SCRUM] Fetching last standups for", message.members.length, "members");
-    
-    const promises = message.members.map(async (member) => {
-      try {
-        const response = await fetch(`${BACKEND_URL}/employee-last-standup/?employee_id=${encodeURIComponent(member.employee_id)}`);
-        if (!response.ok) {
-          return { id: member.employee_id, name: member.name, data: null };
-        }
-        const json = await response.json();
-        return { id: member.employee_id, name: member.name, data: json.data || null };
-      } catch (error) {
-        console.error(`Error fetching standup for ${member.name}:`, error);
-        return { id: member.employee_id, name: member.name, data: null };
-      }
+    // Verify it's a Google Meet tab
+    if (!tabUrl.includes('meet.google.com/')) {
+      console.error('[SCRUM] Not a Google Meet tab:', tabUrl);
+      sendResponse({ 
+        success: false, 
+        error: 'Not a Google Meet tab' 
+      });
+      return;
+    }
+
+    console.log('[SCRUM] Capturing audio from Google Meet tab:', {
+      tabId: tabId,
+      url: tabUrl,
+      title: sender.tab?.title
     });
 
-    Promise.all(promises)
-      .then(results => {
-        const map = {};
-        results.forEach((result) => {
-          map[result.id] = result.data || null;
+    // Capture audio from the Google Meet tab
+    chrome.tabCapture.capture({
+      audio: true,
+      video: false
+    }, (stream) => {
+      if (chrome.runtime.lastError) {
+        console.error('[SCRUM] Tab capture failed:', chrome.runtime.lastError.message);
+        sendResponse({ 
+          success: false, 
+          error: `Tab capture failed: ${chrome.runtime.lastError.message}` 
         });
-        console.log("[AI SCRUM] Last standups fetched ✅");
-        sendResponse({ success: true, data: map });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] Fetch last standups error ❌:", error);
-        sendResponse({ success: false, error: error.message });
+        return;
+      }
+
+      if (!stream) {
+        console.error('[SCRUM] No audio stream received');
+        sendResponse({ 
+          success: false, 
+          error: 'No audio stream received from tab capture' 
+        });
+        return;
+      }
+
+      console.log('[SCRUM] Google Meet tab audio captured successfully');
+      
+      // Store stream reference globally for the content script to access
+      if (!globalThis.tabStreams) {
+        globalThis.tabStreams = new Map();
+      }
+      globalThis.tabStreams.set(tabId, stream);
+      
+      sendResponse({ 
+        success: true, 
+        tabId: tabId,
+        message: 'Google Meet tab audio capture successful' 
       });
+    });
     
-    return true; // async
+    return true; // Required for async response
   }
 
-  if (message.action === "downloadExcel") {
-    console.log("[AI SCRUM] Downloading Excel for project:", message.projectId);
+  // Handle getting stored tab stream
+  if (message.action === 'getTabStream') {
+    const tabId = message.tabId || sender.tab?.id;
     
-    fetch(`${BACKEND_URL}/download-excel/?project_id=${message.projectId}`)
-      .then(response => {
-        if (!response.ok) {
-          throw new Error(`Download failed: ${response.status}`);
-        }
-        return response.blob();
-      })
-      .then(async blob => {
-        try {
-          // Convert blob to array buffer then to base64 data URL
-          const arrayBuffer = await blob.arrayBuffer();
-          const bytes = new Uint8Array(arrayBuffer);
-          const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join('');
-          const base64 = btoa(binary);
-          const dataUrl = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${base64}`;
-          
-          chrome.downloads.download({
-            url: dataUrl,
-            filename: `standup_${message.projectId}.xlsx`,
-            saveAs: true
-          }, (downloadId) => {
-            if (chrome.runtime.lastError) {
-              console.error("[AI SCRUM] Download error ❌:", chrome.runtime.lastError);
-              sendResponse({ success: false, error: chrome.runtime.lastError.message });
-            } else {
-              console.log("[AI SCRUM] Excel download started ✅");
-              sendResponse({ success: true, downloadId });
-            }
-          });
-        } catch (error) {
-          console.error("[AI SCRUM] Error processing blob ❌:", error);
-          sendResponse({ success: false, error: error.message });
-        }
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] Download Excel error ❌:", error);
-        sendResponse({ success: false, error: error.message });
+    if (!tabId || !globalThis.tabStreams || !globalThis.tabStreams.has(tabId)) {
+      sendResponse({ 
+        success: false, 
+        error: 'No stream available for this tab' 
       });
-    
-    return true; // async
-  }
+      return;
+    }
 
-  if (message.action === "endConversation") {
-    console.log("[AI SCRUM] Ending conversation for project:", message.projectId);
+    // We can't send MediaStream through messages, but we can confirm it exists
+    sendResponse({ 
+      success: true, 
+      hasStream: true,
+      message: 'Stream is available in background script' 
+    });
+  }
+  
+  if (message.action === "STOP_TAB_CAPTURE") {
+    // Clean up any stored streams
+    if (globalThis.tabStreams && sender.tab?.id) {
+      const stream = globalThis.tabStreams.get(sender.tab.id);
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        globalThis.tabStreams.delete(sender.tab.id);
+        console.log('[SCRUM] Cleaned up stored stream for tab:', sender.tab.id);
+      }
+    }
+    sendResponse({ success: true });
+    return false;
+  }
+  
+  // Proxy API calls to avoid CORS issues (if needed for future features)
+  if (message.action === 'proxyAPI') {
+    console.log('[SCRUM] Proxying API call:', message.url);
     
-    fetch(`${BACKEND_URL}/end/`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        project_id: message.projectId,
-        conversation: message.conversation,
-      }),
+    const { url, method, headers, body } = message;
+    
+    fetch(url, {
+      method: method || 'GET',
+      headers: headers || { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
     })
-      .then(response => {
-        if (!response.ok) {
-          throw new Error(`End conversation failed: ${response.status}`);
-        }
-        return response.json();
-      })
-      .then(data => {
-        console.log("[AI SCRUM] Conversation ended ✅:", data.message);
-        sendResponse({ success: true, data });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] End conversation error ❌:", error);
-        sendResponse({ success: false, error: error.message });
-      });
-    
-    return true; // async
-  }
-
-  // Legacy support for startBot (if still needed)
-  if (message.action === "startBot") {
-    console.log("[AI SCRUM] Starting bot for Meet URL:", message.meetUrl);
-
-    fetch(`${BACKEND_URL}/start-bot/`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ meet_url: message.meetUrl })
+    .then(response => {
+      console.log('[SCRUM] API response status:', response.status);
+      return response.json().then(data => ({ 
+        ok: response.ok, 
+        status: response.status, 
+        data 
+      }));
     })
-      .then(response => response.json())
-      .then(data => {
-        console.log("[AI SCRUM] Backend response ✅:", data);
-        sendResponse({ success: true, data });
-      })
-      .catch(error => {
-        console.error("[AI SCRUM] Backend error ❌:", error);
-        sendResponse({ success: false, error: error.message });
+    .then(result => {
+      console.log('[SCRUM] API response success:', result.ok);
+      sendResponse(result);
+    })
+    .catch(error => {
+      console.error('[SCRUM] API request failed:', error);
+      sendResponse({ 
+        ok: false, 
+        status: 0, 
+        error: error.message 
       });
-
-    return true; // async
-  }
-
-  // WebRTC forwarding (content script handles WebRTC directly now)
-  if (message.action === "connectWebRTC") {
-    console.log("[AI SCRUM] Forwarding connectWebRTC to active tab");
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!tabs[0]) {
-        sendResponse({ success: false, error: "No active tab" });
-        return;
-      }
-      chrome.tabs.sendMessage(tabs[0].id, { action: "connectWebRTC", projectContext: message.projectContext }, sendResponse);
     });
-    return true; // async
+    
+    return true; // Required for async response
   }
-
-  if (message.action === "startSpeaking") {
-    console.log("[AI SCRUM] Forwarding startSpeaking to active tab");
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!tabs[0]) {
-        sendResponse({ success: false, error: "No active tab" });
-        return;
-      }
-      chrome.tabs.sendMessage(tabs[0].id, { action: "startSpeaking", projectContext: message.projectContext }, sendResponse);
-    });
-    return true; // async
-  }
-
-  if (message.action === "stopBot") {
-    console.log("[AI SCRUM] Forwarding stopBot to active tab");
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!tabs[0]) {
-        sendResponse({ success: false, error: "No active tab" });
-        return;
-      }
-      chrome.tabs.sendMessage(tabs[0].id, { action: "stopBot", projectContext: message.projectContext }, sendResponse);
-    });
-    return true; // async
-  }
+  
+  // Add any other simple message handlers here if needed
+  sendResponse({ success: true, message: "Message received" });
 });

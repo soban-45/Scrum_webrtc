@@ -1,106 +1,8 @@
-/* Popup styles for AI Scrum Chrome Extension */
+/* Simple Scrum Chrome Extension Styles */
 
-/* Audio Mixer Styles */
-.ai-scrum-mixer-status {
-  margin-bottom: 12px;
-  padding: 12px;
-  background-color: #f8f9fa;
-  border-radius: 6px;
-  border-left: 3px solid #1a73e8;
-}
-
-.mixer-status-display {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mixer-status-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.mixer-status-icon {
-  font-size: 16px;
-  width: 20px;
-  text-align: center;
-}
-
-.mixer-status-text {
-  font-size: 13px;
-  color: #333;
-  font-weight: 500;
-}
-
-.mixer-status-text.streaming {
-  color: #1a73e8;
-  font-weight: 600;
-}
-
-.mixer-status-text.error {
-  color: #d93025;
-}
-
-.mixer-volume-controls {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid #e0e0e0;
-}
-
-.volume-control {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 8px;
-}
-
-.volume-control label {
-  font-size: 12px;
-  color: #666;
-  margin-bottom: 4px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.volume-slider {
-  -webkit-appearance: none;
-  width: 100%;
-  height: 4px;
-  border-radius: 2px;
-  background: #ddd;
-  outline: none;
-  transition: background 0.3s;
-}
-
-.volume-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #1a73e8;
-  cursor: pointer;
-  transition: background 0.3s;
-}
-
-.volume-slider::-webkit-slider-thumb:hover {
-  background: #1558b0;
-}
-
-.volume-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #1a73e8;
-  cursor: pointer;
-  border: none;
-}
-
-.ai-scrum-popup {
+.scrum-popup {
   position: fixed;
-  width: 320px;
-  max-height: 600px;
+  width: 280px;
   background-color: #fff;
   border: 1px solid #ccc;
   border-radius: 8px;
@@ -109,13 +11,13 @@
   color: #333;
   display: flex;
   flex-direction: column;
-  overflow: hidden; /* Ensure content doesn't overflow */
-  z-index: 1001; /* Above the trigger */
-  transition: all 0.3s ease-out; /* Smooth transition for all changes */
+  overflow: hidden;
+  z-index: 1001;
+  transition: all 0.3s ease-out;
 }
 
 /* Minimized state */
-.ai-scrum-popup.minimized {
+.scrum-popup.minimized {
   width: 120px;
   height: 40px;
   border-radius: 20px;
@@ -124,21 +26,21 @@
   box-shadow: 0 4px 20px rgba(26, 115, 232, 0.3);
 }
 
-.ai-scrum-popup-header {
+.scrum-popup-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 8px 12px;
   background-color: #e8f0fe;
   border-bottom: 1px solid #e0e0e0;
-  cursor: grab; /* Indicate draggable area */
+  cursor: grab;
   border-top-left-radius: 8px;
   border-top-right-radius: 8px;
   transition: all 0.3s ease-out;
 }
 
 /* Header in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-header {
+.scrum-popup.minimized .scrum-popup-header {
   background: transparent;
   border-bottom: none;
   border-radius: 20px;
@@ -149,14 +51,14 @@
   justify-content: space-between;
 }
 
-.ai-scrum-popup-title {
+.scrum-popup-title {
   font-weight: bold;
   font-size: 16px;
   transition: all 0.3s ease-out;
 }
 
 /* Title in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-title {
+.scrum-popup.minimized .scrum-popup-title {
   display: none;
 }
 
@@ -175,13 +77,13 @@
 }
 
 /* Controls in minimized state */
-.ai-scrum-popup.minimized .popup-controls {
+.scrum-popup.minimized .popup-controls {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.ai-scrum-popup.minimized .popup-controls button {
+.scrum-popup.minimized .popup-controls button {
   color: white;
   font-size: 16px;
   background: rgba(255, 255, 255, 0.2);
@@ -195,18 +97,18 @@
   border: 1px solid rgba(255, 255, 255, 0.3);
 }
 
-.ai-scrum-popup.minimized .popup-controls button:hover {
+.scrum-popup.minimized .popup-controls button:hover {
   color: white;
   background: rgba(255, 255, 255, 0.3);
   transform: scale(1.1);
 }
 
-.ai-scrum-close {
+.scrum-close {
   font-size: 20px;
   font-weight: bold;
 }
 
-.ai-scrum-popup-content {
+.scrum-popup-content {
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -215,80 +117,11 @@
 }
 
 /* Content in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-content {
+.scrum-popup.minimized .scrum-popup-content {
   display: none;
 }
 
-.ai-scrum-status-display {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  transition: all 0.3s ease-out;
-}
-
-/* Status display in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-status-display {
-  display: none;
-}
-
-.ai-scrum-indicator {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background-color: #ccc; /* Default gray */
-  transition: background-color 0.3s ease;
-}
-
-.ai-scrum-indicator.ready {
-  background-color: #4CAF50; /* Green */
-}
-
-.ai-scrum-indicator.active {
-  background-color: #f44336; /* Red */
-}
-
-.ai-scrum-indicator.connecting {
-  background-color: orange !important;
-  animation: pulse 1s ease-in-out infinite !important;
-}
-
-.ai-scrum-indicator.error {
-  background-color: red !important;
-}
-
-/* Microphone status styles */
-.ai-scrum-microphone-status {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid #e0e0e0;
-  border-bottom: 1px solid #e0e0e0;
-}
-
-.mic-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #666;
-}
-
-.mic-icon {
-  font-size: 14px;
-}
-
-.mic-text {
-  font-weight: 500;
-}
-
-/* Microphone status in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-microphone-status {
-  display: none;
-}
-
-.ai-scrum-popup-buttons {
+.scrum-popup-buttons {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -296,27 +129,21 @@
 }
 
 /* Top row for Start and Stop buttons */
-.ai-scrum-popup-buttons .session-controls {
+.scrum-popup-buttons .session-controls {
   display: flex;
   justify-content: space-around;
   gap: 10px;
 }
 
-/* Bottom row for Download button */
-.ai-scrum-popup-buttons .download-controls {
-  display: flex;
-  justify-content: center;
-}
-
 /* Buttons in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-buttons {
+.scrum-popup.minimized .scrum-popup-buttons {
   gap: 6px;
   flex: 1;
   justify-content: center;
-  flex-direction: row; /* Override to horizontal for minimized state */
+  flex-direction: row;
 }
 
-.ai-scrum-popup-btn {
+.scrum-popup-btn {
   flex: 1;
   padding: 10px 15px;
   border: none;
@@ -332,7 +159,7 @@
 }
 
 /* Buttons in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-btn {
+.scrum-popup.minimized .scrum-popup-btn {
   padding: 6px 12px;
   font-size: 12px;
   border-radius: 20px;
@@ -342,50 +169,50 @@
   border: 1px solid rgba(255, 255, 255, 0.3);
 }
 
-.ai-scrum-popup.minimized .ai-scrum-popup-btn:hover:not([disabled]) {
+.scrum-popup.minimized .scrum-popup-btn:hover:not([disabled]) {
   background: rgba(255, 255, 255, 0.3);
   transform: scale(1.05);
 }
 
-.ai-scrum-popup-btn.start-btn {
+.scrum-popup-btn.start-btn {
   background-color: #1a73e8;
   color: white;
 }
 
-.ai-scrum-popup-btn.start-btn:hover:not([disabled]) {
+.scrum-popup-btn.start-btn:hover:not([disabled]) {
   background-color: #1558b0;
 }
 
 /* Start button in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-btn.start-btn {
+.scrum-popup.minimized .scrum-popup-btn.start-btn {
   background: rgba(76, 175, 80, 0.8);
   border-color: rgba(76, 175, 80, 0.6);
 }
 
-.ai-scrum-popup.minimized .ai-scrum-popup-btn.start-btn:hover:not([disabled]) {
+.scrum-popup.minimized .scrum-popup-btn.start-btn:hover:not([disabled]) {
   background: rgba(76, 175, 80, 1);
 }
 
-.ai-scrum-popup-btn.stop-btn {
+.scrum-popup-btn.stop-btn {
   background-color: #e0e0e0;
   color: #333;
 }
 
-.ai-scrum-popup-btn.stop-btn:hover:not([disabled]) {
+.scrum-popup-btn.stop-btn:hover:not([disabled]) {
   background-color: #c7c7c7;
 }
 
 /* Stop button in minimized state */
-.ai-scrum-popup.minimized .ai-scrum-popup-btn.stop-btn {
+.scrum-popup.minimized .scrum-popup-btn.stop-btn {
   background: rgba(244, 67, 54, 0.8);
   border-color: rgba(244, 67, 54, 0.6);
 }
 
-.ai-scrum-popup.minimized .ai-scrum-popup-btn.stop-btn:hover:not([disabled]) {
+.scrum-popup.minimized .scrum-popup-btn.stop-btn:hover:not([disabled]) {
   background: rgba(244, 67, 54, 1);
 }
 
-.ai-scrum-popup-btn[disabled] {
+.scrum-popup-btn[disabled] {
   cursor: not-allowed;
   opacity: 0.6;
 }
@@ -448,404 +275,4 @@
 .minimized-btn[disabled] {
   cursor: not-allowed;
   opacity: 0.6;
-}
-
-.ai-scrum-project-info {
-  margin-top: 10px;
-}
-
-.ai-scrum-project-select {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font-size: 14px;
-  background-color: #f8f9fa;
-}
-
-/* Styles for the floating trigger container */
-.ai-scrum-flex-container {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background-color: #1a73e8;
-  color: white;
-  padding: 8px 16px;
-  border-radius: 50px;
-  cursor: pointer;
-  box-shadow: 0 2px 5px rgba(0,0,0,0.2);
-  transition: transform 0.2s ease;
-}
-
-.ai-scrum-flex-container:hover {
-  transform: translateY(-2px);
-}
-
-.ai-scrum-icon {
-  font-size: 20px;
-  margin-right: 8px;
-}
-
-.ai-scrum-label {
-  font-size: 16px;
-  font-weight: bold;
-}
-
-/* Email Section Styles */
-.email-section {
-  margin-bottom: 12px;
-  padding: 12px;
-  background-color: #f8f9fa;
-  border-radius: 6px;
-  border: 1px solid #e9ecef;
-}
-
-.section-title {
-  font-weight: 600;
-  font-size: 14px;
-  margin-bottom: 8px;
-  color: #333;
-}
-
-.email-input {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid #6c5ce7;
-  border-radius: 6px;
-  font-size: 14px;
-  outline: none;
-  margin-bottom: 8px;
-  box-sizing: border-box;
-  background-color: rgba(255, 255, 255, 0.8);
-}
-
-.email-input.error {
-  border-color: #f44336;
-}
-
-.email-input:focus {
-  border-color: #6c5ce7;
-  box-shadow: 0 0 0 2px rgba(108, 92, 231, 0.1);
-}
-
-.email-submit-btn {
-  width: 100%;
-  padding: 8px 12px;
-  background-color: #6c5ce7;
-  color: white;
-  border: none;
-  border-radius: 6px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: background-color 0.3s ease;
-}
-
-.email-submit-btn:hover {
-  background-color: #5d4ed8;
-}
-
-.error-message {
-  color: #f44336;
-  font-size: 12px;
-  margin-bottom: 8px;
-}
-
-.email-display {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.email-chip {
-  background-color: rgba(108, 92, 231, 0.1);
-  color: #6c5ce7;
-  padding: 4px 8px;
-  border-radius: 12px;
-  font-size: 12px;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.change-email-btn {
-  background: none;
-  border: 1px solid #6c5ce7;
-  color: #6c5ce7;
-  padding: 4px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-}
-
-.change-email-btn:hover {
-  background-color: #6c5ce7;
-  color: white;
-}
-
-/* Project Section Styles */
-.project-section {
-  margin-bottom: 12px;
-  padding: 12px;
-  background-color: #f8f9fa;
-  border-radius: 6px;
-  border: 1px solid #e9ecef;
-}
-
-.project-section.disabled {
-  opacity: 0.6;
-  background-color: #f5f5f5;
-}
-
-.project-select {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid #6c5ce7;
-  border-radius: 6px;
-  background-color: rgba(255, 255, 255, 0.8);
-  font-size: 14px;
-  outline: none;
-  cursor: pointer;
-  box-sizing: border-box;
-}
-
-.project-select:focus {
-  border-color: #6c5ce7;
-  box-shadow: 0 0 0 2px rgba(108, 92, 231, 0.1);
-}
-
-.disabled-message {
-  color: #666;
-  font-size: 12px;
-  font-style: italic;
-}
-
-.loading-message {
-  color: #6c5ce7;
-  font-size: 12px;
-  font-style: italic;
-}
-
-/* Team Members Section Styles */
-.team-members-section {
-  margin-bottom: 12px;
-  padding: 12px;
-  background-color: #f8f9fa;
-  border-radius: 6px;
-  border: 1px solid #e9ecef;
-  max-height: 200px;
-  overflow-y: auto;
-}
-
-.team-members-section.disabled {
-  opacity: 0.6;
-  background-color: #f5f5f5;
-}
-
-.members-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.member-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 6px;
-  background-color: white;
-  border: 1px solid #e9ecef;
-  transition: all 0.3s ease;
-}
-
-.member-item.current {
-  background-color: #e3f2fd;
-  border-color: #6c5ce7;
-  box-shadow: 0 0 0 2px rgba(108, 92, 231, 0.1);
-}
-
-.member-avatar {
-  width: 32px;
-  height: 32px;
-  background-color: #6c5ce7;
-  color: white;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.member-item.current .member-avatar {
-  background-color: #5d4ed8;
-}
-
-.member-info {
-  flex: 1;
-}
-
-.member-name {
-  font-weight: 500;
-  font-size: 14px;
-  color: #333;
-}
-
-.member-role {
-  font-size: 12px;
-  color: #666;
-}
-
-/* Download Button Styles */
-.ai-scrum-popup-btn.download-btn {
-  background-color: #4caf50;
-  color: white;
-  position: relative;
-  overflow: hidden;
-  transition: all 0.3s ease;
-  box-shadow: 0 2px 8px rgba(76, 175, 80, 0.3);
-  animation: slideInFromRight 0.5s ease-out;
-  width: 100%; /* Full width in its own row */
-  max-width: 200px; /* But not too wide */
-}
-
-@keyframes slideInFromRight {
-  from {
-    opacity: 0;
-    transform: translateX(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.ai-scrum-popup-btn.download-btn:hover:not([disabled]) {
-  background-color: #45a049;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(76, 175, 80, 0.4);
-}
-
-.ai-scrum-popup-btn.download-btn:active:not([disabled]) {
-  transform: translateY(0);
-  box-shadow: 0 2px 6px rgba(76, 175, 80, 0.3);
-}
-
-.ai-scrum-popup-btn.download-btn:disabled {
-  background-color: #a5d6a7;
-  color: #e8f5e8;
-  cursor: not-allowed;
-  transform: none;
-  box-shadow: none;
-}
-
-.minimized-btn.download-btn {
-  background: rgba(76, 175, 80, 0.8);
-  border-color: rgba(76, 175, 80, 0.6);
-  transition: all 0.3s ease;
-}
-
-.minimized-btn.download-btn:hover:not([disabled]) {
-  background: rgba(76, 175, 80, 1);
-  transform: scale(1.1);
-  box-shadow: 0 2px 8px rgba(76, 175, 80, 0.4);
-}
-
-.minimized-btn.download-btn:active:not([disabled]) {
-  transform: scale(1.05);
-}
-
-/* Scrollbar Styles */
-.team-members-section::-webkit-scrollbar {
-  width: 4px;
-}
-
-.team-members-section::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 2px;
-}
-
-.team-members-section::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 2px;
-}
-
-.team-members-section::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
-}
-
-/* Popup content with better scrolling */
-.ai-scrum-popup-content {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  transition: all 0.3s ease-out;
-  overflow-y: auto;
-  max-height: 500px;
-}
-
-.ai-scrum-popup-content::-webkit-scrollbar {
-  width: 4px;
-}
-
-.ai-scrum-popup-content::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 2px;
-}
-
-.ai-scrum-popup-content::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 2px;
-}
-
-.ai-scrum-popup-content::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
-}
-
-/* Google Meet Mute Status Display */
-.meet-mute-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 6px 12px;
-  background: #f8f9fa;
-  border-radius: 6px;
-  border: 1px solid #e8eaed;
-  font-size: 12px;
-  transition: all 0.2s ease;
-}
-
-.meet-mute-status .meet-status-icon {
-  font-size: 14px;
-}
-
-.meet-mute-status .meet-status-text {
-  font-weight: 500;
-  transition: color 0.2s ease;
-}
-
-/* Status colors */
-.meet-mute-status.ready .meet-status-text {
-  color: #137333;
-}
-
-.meet-mute-status.muted .meet-status-text {
-  color: #d93025;
-}
-
-/* Microphone Instructions */
-.mic-instructions {
-  margin-top: 8px;
-  text-align: center;
-  color: #5f6368;
-  font-style: italic;
-}
-
-.mic-instructions small {
-  font-size: 11px;
-  opacity: 0.8;
 }
