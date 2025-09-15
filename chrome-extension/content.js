@@ -9,6 +9,11 @@ let activeMediaStream = null;
 let micStream = null;
 let systemStream = null;
 
+// WebRTC Bridge for sharing audio with web app
+let webAppPeerConnection = null;
+let webAppSessionId = null;
+let isConnectedToWebApp = false;
+
 // Realtime transcription (WebRTC → OpenAI) state
 const BACKEND_URL = (typeof window !== 'undefined' && window.localStorage && localStorage.getItem('SCRUM_BACKEND_URL')) || 'http://localhost:8000';
 let micRTC = null;    // { pc, dc, stop }
@@ -87,6 +92,60 @@ async function startAudioCapture() {
 
     // Start syncing Meet mic mute state → browser mic track
     startMeetMicSync();
+
+    // Connect to web app and share audio
+    try {
+      // Combine audio streams first
+      const streamsToShare = [];
+      if (micStream) streamsToShare.push(micStream);
+      if (systemStream) streamsToShare.push(systemStream);
+      
+      let combinedStream = null;
+      if (streamsToShare.length > 0) {
+        // Create a combined stream with all available audio tracks
+        combinedStream = new MediaStream();
+        streamsToShare.forEach(stream => {
+          stream.getAudioTracks().forEach(track => {
+            // CRITICAL: Ensure track is not muted before adding
+            if (track.muted) {
+              console.log(`[BRIDGE] 🔇 Track ${track.label} is muted - attempting to unmute`);
+              track.enabled = true;
+              // Try to force unmute by recreating the track
+              try {
+                const newTrack = track.clone();
+                newTrack.enabled = true;
+                combinedStream.addTrack(newTrack);
+                console.log(`[BRIDGE] ✅ Added unmuted clone of track: ${track.label}`);
+              } catch (error) {
+                console.warn(`[BRIDGE] ⚠️ Could not clone track, using original:`, error);
+                combinedStream.addTrack(track);
+              }
+            } else {
+              combinedStream.addTrack(track);
+              console.log(`[BRIDGE] ✅ Added unmuted track: ${track.label}`);
+            }
+          });
+        });
+        console.log(`[BRIDGE] Created combined audio stream (${combinedStream.getAudioTracks().length} tracks)`);
+        
+        // Debug: Log the state of all tracks in the combined stream
+        combinedStream.getAudioTracks().forEach((track, index) => {
+          console.log(`[BRIDGE] Track ${index}: ${track.label} - enabled: ${track.enabled}, muted: ${track.muted}, readyState: ${track.readyState}`);
+        });
+      } else {
+        console.warn("[BRIDGE] No audio streams available to share");
+      }
+      
+      // Connect to web app with the combined audio stream
+      await webAppBridge.connectToWebApp(combinedStream);
+      
+      if (combinedStream) {
+        console.log(`[BRIDGE] ✅ Connected to web app with ${combinedStream.getAudioTracks().length} audio track(s)`);
+      }
+    } catch (error) {
+      console.warn("[BRIDGE] Failed to connect to web app:", error);
+      // Continue without web app connection
+    }
 
     console.log("[SCRUM] Audio capture started successfully");
     
@@ -248,6 +307,14 @@ async function stopAudioCapture() {
 
     // Stop Meet mic sync
     stopMeetMicSync();
+
+    // Disconnect from web app
+    try {
+      webAppBridge.disconnect();
+      console.log("[BRIDGE] Disconnected from web app");
+    } catch (error) {
+      console.warn("[BRIDGE] Error disconnecting from web app:", error);
+    }
 
     // Stop microphone stream
     if (micStream) {
@@ -555,6 +622,281 @@ function syncMicStateFromMeet() {
 
   console.log('[SCRUM] Synced mic', muted ? 'muted' : 'unmuted', 'from Google Meet');
 }
+
+// ---------------------------
+// WebRTC Bridge for Web App Communication
+// ---------------------------
+
+class WebAppAudioBridge {
+  constructor() {
+    this.peerConnection = null;
+    this.sessionId = null;
+    this.isConnected = false;
+    this.dataChannel = null;
+    this.reconnectAttempts = 0;
+    this.maxReconnectAttempts = 3;
+  }
+
+  async connectToWebApp(audioStream = null) {
+    try {
+      console.log('[BRIDGE] Connecting to web app...');
+      
+      // Create peer connection
+      this.peerConnection = new RTCPeerConnection({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      });
+
+      // Set up event handlers
+      this.setupPeerConnectionHandlers();
+
+      // Create data channel for communication
+      this.dataChannel = this.peerConnection.createDataChannel('extension-webapp', {
+        ordered: true
+      });
+
+      
+      
+      this.dataChannel.onopen = () => {
+        console.log('[BRIDGE] Data channel opened');
+        this.isConnected = true;
+        this.sendStatus('connected');
+      };
+
+      this.dataChannel.onclose = () => {
+        console.log('[BRIDGE] Data channel closed');
+        this.isConnected = false;
+      };
+
+      // Add audio tracks BEFORE creating offer if available
+      if (audioStream) {
+        const audioTracks = audioStream.getAudioTracks();
+        audioTracks.forEach(track => {
+          console.log(`[BRIDGE] Adding audio track to offer: ${track.label}`);
+          this.peerConnection.addTrack(track, audioStream);
+        });
+      }
+      
+      // Create offer
+      const offer = await this.peerConnection.createOffer({
+        offerToReceiveAudio: false, // We're sending audio, not receiving
+        offerToReceiveVideo: false
+      });
+      await this.peerConnection.setLocalDescription(offer);
+
+      // Send offer to backend
+      const response = await this.sendSignalingMessage({
+        sdp: offer.sdp,
+        type: 'offer',
+        source: 'extension'
+      });
+
+      if (response.success) {
+        this.sessionId = response.session_id;
+        console.log(`[BRIDGE] Offer sent, session ID: ${this.sessionId}`);
+        console.log(`[BRIDGE] 📋 Extension is ready! Web app can connect using session: ${this.sessionId}`);
+        
+        // Wait for web app to respond with answer (non-blocking)
+        this.waitForWebAppAnswer().catch(error => {
+          console.log('[BRIDGE] Web app connection will be attempted when web app starts');
+        });
+      } else {
+        throw new Error('Failed to send offer: ' + response.error);
+      }
+
+    } catch (error) {
+      console.error('[BRIDGE] Failed to connect to web app:', error);
+      throw error;
+    }
+  }
+
+  setupPeerConnectionHandlers() {
+    this.peerConnection.onicecandidate = (event) => {
+      if (event.candidate) {
+        console.log('[BRIDGE] ICE candidate generated');
+        // In a full implementation, you'd exchange ICE candidates
+        // For simplicity, we're relying on STUN servers
+      }
+    };
+
+    this.peerConnection.onconnectionstatechange = () => {
+      console.log('[BRIDGE] Connection state:', this.peerConnection.connectionState);
+      
+      if (this.peerConnection.connectionState === 'connected') {
+        this.isConnected = true;
+        this.reconnectAttempts = 0;
+        console.log('[BRIDGE] ✅ Successfully connected to web app');
+      } else if (this.peerConnection.connectionState === 'disconnected' || 
+                 this.peerConnection.connectionState === 'failed') {
+        this.isConnected = false;
+        this.handleDisconnection();
+      }
+    };
+
+    this.peerConnection.ontrack = (event) => {
+      console.log('[BRIDGE] Received track from web app:', event.track.kind);
+    };
+  }
+
+  async waitForWebAppAnswer() {
+    const maxWaitTime = 30000; // 30 seconds - give more time
+    const pollInterval = 1000; // 1 second - less aggressive polling
+    let waited = 0;
+
+    console.log('[BRIDGE] Waiting for web app to connect and respond...');
+
+    while (waited < maxWaitTime) {
+      try {
+        const response = await chrome.runtime.sendMessage({
+          action: 'proxyAPI',
+          url: `${BACKEND_URL}/get-webrtc-session/?session_id=${this.sessionId}&source=extension`,
+          method: 'GET'
+        });
+
+        if (response.ok && response.data.success) {
+          // Got the answer from web app
+          await this.peerConnection.setRemoteDescription({
+            type: 'answer',
+            sdp: response.data.sdp
+          });
+          
+          console.log('[BRIDGE] ✅ Received answer from web app, connection established');
+          return;
+        }
+      } catch (error) {
+        // Only log every 5 seconds to avoid spam
+        if (waited % 5000 === 0) {
+          console.log(`[BRIDGE] Still waiting for web app answer... (${waited/1000}s elapsed)`);
+        }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, pollInterval));
+      waited += pollInterval;
+    }
+
+    console.warn('[BRIDGE] No web app response after 30 seconds. The extension offer is available for when the web app starts.');
+    // Don't throw error - just log warning and continue
+    // The web app can still connect later and pick up the offer
+  }
+
+  async sendSignalingMessage(data) {
+    try {
+      const response = await chrome.runtime.sendMessage({
+        action: 'proxyAPI',
+        url: `${BACKEND_URL}/extension-webrtc-bridge/`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: data
+      });
+
+      if (response.ok) {
+        return response.data;
+      } else {
+        throw new Error(response.error || 'Signaling failed');
+      }
+    } catch (error) {
+      console.error('[BRIDGE] Signaling error:', error);
+      throw error;
+    }
+  }
+
+  async shareAudioStream(stream) {
+    if (!this.peerConnection || !stream) {
+      console.warn('[BRIDGE] Cannot share audio: no peer connection or stream');
+      return;
+    }
+
+    try {
+      // This method is now mainly for updating audio tracks after initial connection
+      console.log('[BRIDGE] Updating audio tracks...');
+      
+      // Remove existing audio tracks
+      const senders = this.peerConnection.getSenders();
+      senders.forEach(sender => {
+        if (sender.track && sender.track.kind === 'audio') {
+          this.peerConnection.removeTrack(sender);
+        }
+      });
+
+      // Add new audio tracks
+      const audioTracks = stream.getAudioTracks();
+      audioTracks.forEach(track => {
+        console.log(`[BRIDGE] Adding updated audio track: ${track.label}`);
+        this.peerConnection.addTrack(track, stream);
+      });
+
+      // Notify web app about the stream update
+      this.sendStatus('streaming', {
+        trackCount: audioTracks.length,
+        trackLabels: audioTracks.map(t => t.label)
+      });
+
+      console.log(`[BRIDGE] ✅ Updated ${audioTracks.length} audio track(s)`);
+    } catch (error) {
+      console.error('[BRIDGE] Failed to update audio stream:', error);
+    }
+  }
+
+  async sendStatus(status, audioInfo = {}) {
+    if (!this.sessionId) return;
+
+    try {
+      await chrome.runtime.sendMessage({
+        action: 'proxyAPI',
+        url: `${BACKEND_URL}/extension-audio-status/`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: {
+          session_id: this.sessionId,
+          status: status,
+          audio_info: audioInfo
+        }
+      });
+    } catch (error) {
+      console.warn('[BRIDGE] Failed to send status:', error);
+    }
+  }
+
+  handleDisconnection() {
+    if (this.reconnectAttempts < this.maxReconnectAttempts) {
+      this.reconnectAttempts++;
+      console.log(`[BRIDGE] Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
+      
+      setTimeout(() => {
+        this.connectToWebApp().catch(error => {
+          console.error('[BRIDGE] Reconnection failed:', error);
+        });
+      }, 2000 * this.reconnectAttempts); // Exponential backoff
+    } else {
+      console.error('[BRIDGE] Max reconnection attempts reached');
+    }
+  }
+
+  disconnect() {
+    if (this.dataChannel) {
+      this.dataChannel.close();
+      this.dataChannel = null;
+    }
+
+    if (this.peerConnection) {
+      this.peerConnection.close();
+      this.peerConnection = null;
+    }
+
+    this.isConnected = false;
+    this.sessionId = null;
+    console.log('[BRIDGE] Disconnected from web app');
+  }
+}
+
+// Global instance
+const webAppBridge = new WebAppAudioBridge();
 // Make popup draggable
 function makeDraggable(popup) {
   const header = popup.querySelector('#popup-header');

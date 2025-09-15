@@ -87,6 +87,13 @@ function VoiceAssistant() {
   const speechRecognitionRef = useRef(null);
   const interimResultRef = useRef("");
 
+  // Chrome Extension Audio Bridge
+  const [extensionConnected, setExtensionConnected] = useState(false);
+  const [extensionAudioStream, setExtensionAudioStream] = useState(null);
+  const extensionPcRef = useRef(null);
+  const extensionSessionIdRef = useRef(null);
+  const extensionCheckIntervalRef = useRef(null);
+
   const [projectList, setProjectList] = useState([]);
   const [selectedProject, setSelectedProject] = useState(null);
   const [projectDetails, setProjectDetails] = useState(null);
@@ -228,6 +235,9 @@ function VoiceAssistant() {
     remoteAudioRef.current = document.createElement("audio");
     remoteAudioRef.current.autoplay = true;
     document.body.appendChild(remoteAudioRef.current);
+
+    // Start listening for Chrome extension immediately
+    startExtensionAudioBridge();
 
     // Initialize real-time speech recognition for live transcription
     if ("webkitSpeechRecognition" in window || "SpeechRecognition" in window) {
@@ -465,42 +475,33 @@ CRITICAL RULES:
 
   const setupWebRTC = async () => {
     try {
-      // Enhanced microphone settings optimized for headphones
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: 48000,
-          channelCount: 1,
-          latency: 0.01,
-          volume: 0.7, // Reduced volume to prevent feedback with headphones
-          // Chrome-specific enhanced settings for headphones
-          googEchoCancellation: true,
-          googAutoGainControl: true,
-          googNoiseSuppression: true,
-          googHighpassFilter: true,
-          googEchoCancellation2: true,
-          googDAEchoCancellation: true,
-          googTypingNoiseDetection: true,
-          googBeamforming: true,
-          googArrayGeometry: true,
-          googAudioMirroring: false,
-          // Additional headphone-specific settings
-          googNoiseSuppression2: true,
-          googEchoCancellation3: true,
-          googAecRefDelay: 0.01,
-          googAecExtendedFilter: true,
-        },
-      });
+      let stream;
+      let track;
+
+      // ONLY use extension audio - no local microphone fallback
+      if (extensionAudioStream) {
+        console.log("🔗 Using Chrome extension audio stream from Google Meet");
+        console.log("🔗 Extension stream details:", {
+          id: extensionAudioStream.id,
+          active: extensionAudioStream.active,
+          tracks: extensionAudioStream.getAudioTracks().length
+        });
+        
+        stream = extensionAudioStream;
+        const audioTracks = stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          track = audioTracks[0];
+          console.log("Extension audio track:", track.label);
+          console.log("🎤 This extension audio will be sent to OpenAI for processing");
+        } else {
+          throw new Error("Extension stream has no audio tracks");
+        }
+      } else {
+        throw new Error("❌ No Chrome extension audio available. Please start the Chrome extension in Google Meet first.");
+      }
 
       streamRef.current = stream;
-      const [track] = stream.getAudioTracks();
       trackRef.current = track;
-      console.log(
-        "Microphone access granted with headphone optimization:",
-        track.label,
-      );
 
       // Enhanced audio processing pipeline for headphones
       audioContextRef.current = new (window.AudioContext ||
@@ -582,6 +583,40 @@ CRITICAL RULES:
       pcRef.current.onicecandidate = (event) => {
         console.log("[ICE] onicecandidate:", event.candidate);
       };
+      
+      // Debug: Monitor WebRTC connection state
+      pcRef.current.onconnectionstatechange = () => {
+        console.log("[WEBRTC DEBUG] Connection state changed:", pcRef.current.connectionState);
+        if (pcRef.current.connectionState === 'connected') {
+          console.log("[WEBRTC DEBUG] ✅ WebRTC connection established - audio should be flowing");
+          
+          // Check if we have active senders
+          const senders = pcRef.current.getSenders();
+          console.log("[WEBRTC DEBUG] Active senders:", senders.map(sender => ({
+            trackId: sender.track?.id,
+            trackLabel: sender.track?.label,
+            trackKind: sender.track?.kind,
+            trackEnabled: sender.track?.enabled,
+            trackMuted: sender.track?.muted,
+            trackReadyState: sender.track?.readyState
+          })));
+          
+          // CRITICAL: Ensure all audio tracks are enabled
+          senders.forEach(sender => {
+            if (sender.track && sender.track.kind === 'audio' && !sender.track.enabled) {
+              console.log("[WEBRTC DEBUG] 🔧 FIXING: Enabling disabled audio track:", sender.track.label);
+              sender.track.enabled = true;
+            }
+          });
+        }
+      };
+      
+      pcRef.current.oniceconnectionstatechange = () => {
+        console.log("[WEBRTC DEBUG] ICE connection state:", pcRef.current.iceConnectionState);
+        if (pcRef.current.iceConnectionState === 'connected') {
+          console.log("[WEBRTC DEBUG] ✅ ICE connection established - audio should be flowing");
+        }
+      };
 
       // Create data channel for OpenAI communication
       dcRef.current = pcRef.current.createDataChannel("oai-events", {
@@ -593,6 +628,86 @@ CRITICAL RULES:
 
       // Add audio track to WebRTC
       pcRef.current.addTrack(track, stream);
+      
+      // Debug: Monitor the audio track for data
+      track.addEventListener('ended', () => {
+        console.log("[AUDIO DEBUG] ❌ Audio track ended:", track.label);
+      });
+      
+      track.addEventListener('mute', () => {
+        console.log("[AUDIO DEBUG] 🔇 Audio track muted:", track.label);
+      });
+      
+      track.addEventListener('unmute', () => {
+        console.log("[AUDIO DEBUG] 🔊 Audio track unmuted:", track.label);
+      });
+      
+      // CRITICAL: Monitor for actual audio data
+      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      const audioSource = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      audioSource.connect(analyser);
+      
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      let audioDataDetected = false;
+      let audioDataCount = 0;
+      
+      const checkAudioData = () => {
+        analyser.getByteFrequencyData(dataArray);
+        const hasAudio = dataArray.some(value => value > 0);
+        const maxValue = Math.max(...dataArray);
+        
+        if (hasAudio) {
+          audioDataCount++;
+          if (audioDataCount === 1) {
+            console.log("[AUDIO DEBUG] 🎵 FIRST AUDIO DATA DETECTED! Track is producing audio:", track.label);
+            console.log("[AUDIO DEBUG] Audio levels:", { maxValue, hasAudio, dataArray: Array.from(dataArray).slice(0, 10) });
+          }
+          
+          if (audioDataCount % 50 === 0) { // Log every 5 seconds
+            console.log("[AUDIO DEBUG] 🎵 Audio data flowing:", { 
+              track: track.label, 
+              maxValue, 
+              count: audioDataCount,
+              sample: Array.from(dataArray).slice(0, 5)
+            });
+          }
+        }
+      };
+      
+      const audioCheckInterval = setInterval(checkAudioData, 100);
+      
+      // Also check WebRTC sender status periodically
+      const webRTCCheckInterval = setInterval(() => {
+        if (pcRef.current) {
+          const senders = pcRef.current.getSenders();
+          senders.forEach(sender => {
+            if (sender.track && sender.track.kind === 'audio' && !sender.track.enabled) {
+              console.log("[WEBRTC DEBUG] 🔧 PERIODIC FIX: Enabling disabled audio track:", sender.track.label);
+              sender.track.enabled = true;
+            }
+          });
+        }
+      }, 1000);
+      
+      // Clean up after 30 seconds
+      setTimeout(() => {
+        clearInterval(audioCheckInterval);
+        clearInterval(webRTCCheckInterval);
+        audioContext.close();
+        console.log("[AUDIO DEBUG] 🎵 Final audio data count:", audioDataCount, "for track:", track.label);
+      }, 30000);
+      
+      console.log("[AUDIO DEBUG] 🎤 Added audio track to WebRTC:", {
+        trackId: track.id,
+        trackLabel: track.label,
+        trackKind: track.kind,
+        trackReadyState: track.readyState,
+        trackEnabled: track.enabled,
+        trackMuted: track.muted,
+        streamId: stream.id,
+        streamActive: stream.active
+      });
 
       // Handle remote audio stream
       pcRef.current.ontrack = (event) => {
@@ -968,7 +1083,9 @@ CRITICAL RULES:
 
       // Handle input audio events
       if (event.type === "input_audio_buffer.speech_started") {
-        console.log("[USER AUDIO] Speech started - User is speaking");
+        console.log("[USER AUDIO] 🎤 Speech started - User is speaking (OpenAI detected audio input!)");
+        console.log("[USER AUDIO] This confirms extension audio is reaching OpenAI successfully");
+        console.log("[USER AUDIO] 🎉 SUCCESS: Extension audio flow is working!");
         setIsListening(true);
         setIsUserSpeaking(true);
         setLiveTranscript("");
@@ -990,7 +1107,7 @@ CRITICAL RULES:
       }
 
       if (event.type === "input_audio_buffer.speech_stopped") {
-        console.log("[USER AUDIO] Speech stopped - User finished speaking");
+        console.log("[USER AUDIO] 🎤 Speech stopped - User finished speaking (OpenAI processed input)");
         setIsListening(false);
         setIsUserSpeaking(false);
 
@@ -1279,8 +1396,38 @@ CRITICAL RULES:
     setShowDownloadButton(false); // Hide download button when starting new conversation
 
     try {
-      // Setup WebRTC
+      // Extension bridge is already running, just verify connection
+      if (!extensionConnected || !extensionAudioStream) {
+        throw new Error("❌ Chrome extension not connected! Please:\n1. Start the Chrome extension in Google Meet first\n2. Wait for connection (green dot)\n3. Then start this web app session\n\nThe web app requires audio from Google Meet via the Chrome extension.");
+      }
+
+      console.log("✅ Extension connected! Using extension audio for session.");
+
+      // Setup WebRTC (will use extension audio)
       await setupWebRTC();
+
+      // If extension audio is available, switch to it now that the session is ready
+      console.log("[EXTENSION BRIDGE] 🔍 Checking for extension audio at session start:", {
+        extensionAudioStreamExists: !!extensionAudioStream,
+        extensionAudioStreamId: extensionAudioStream?.id,
+        extensionAudioStreamActive: extensionAudioStream?.active,
+        extensionAudioStreamTracks: extensionAudioStream?.getAudioTracks()?.length
+      });
+      
+      if (extensionAudioStream) {
+        console.log("[EXTENSION BRIDGE] 🔄 Session started - now switching to extension audio");
+        console.log("[EXTENSION BRIDGE] Extension stream available:", {
+          id: extensionAudioStream.id,
+          active: extensionAudioStream.active,
+          tracks: extensionAudioStream.getAudioTracks().length
+        });
+        await switchToExtensionAudio(extensionAudioStream);
+        setExtensionConnected(true);
+        console.log("[EXTENSION BRIDGE] ✅ Extension audio now connected to OpenAI session");
+      } else {
+        console.warn("[EXTENSION BRIDGE] ⚠️ No extension audio stream available for switching");
+        console.warn("[EXTENSION BRIDGE] ⚠️ This means the extension audio was not properly received");
+      }
 
       // Create offer
       const offer = await pcRef.current.createOffer({
@@ -1333,6 +1480,19 @@ CRITICAL RULES:
     } catch (error) {
       console.error("Error starting conversation:", error);
       cleanupWebRTC();
+      
+      // Show user-friendly error message
+      if (error.message.includes("Chrome extension not connected")) {
+        alert("Chrome Extension Required!\n\n" + 
+              "Please start the Chrome extension in Google Meet first, then try again.\n\n" +
+              "Steps:\n" +
+              "1. Go to Google Meet\n" +
+              "2. Click the SCRUM button\n" +
+              "3. Click 'Start Session' in the extension\n" +
+              "4. Then start this web app session");
+      } else {
+        alert("Failed to start conversation: " + error.message);
+      }
     }
   };
 
@@ -1407,7 +1567,432 @@ CRITICAL RULES:
     cleanupWebRTC();
   };
 
+  // Chrome Extension Audio Bridge Functions
+  const startExtensionAudioBridge = async () => {
+    try {
+      console.log("[EXTENSION BRIDGE] Starting to listen for Chrome extension...");
+      console.log("[EXTENSION BRIDGE] Backend URL:", BACKEND_URL);
+      
+      // Check immediately for any existing offers
+      await checkForExtensionOffers();
+      
+      // Start polling for extension offers
+      extensionCheckIntervalRef.current = setInterval(async () => {
+        console.log("[EXTENSION BRIDGE] Polling for extension offers...");
+        await checkForExtensionOffers();
+      }, 2000); // Check every 2 seconds - less aggressive
+      
+      console.log("[EXTENSION BRIDGE] Listening for extension connections...");
+    } catch (error) {
+      console.error("[EXTENSION BRIDGE] Failed to start bridge:", error);
+    }
+  };
+
+  const checkForExtensionOffers = async () => {
+    // Stop polling if we already have a connection
+    if (extensionConnected || extensionSessionIdRef.current) {
+      return;
+    }
+
+    try {
+      // Look for any available extension offers
+      const response = await fetch(`${BACKEND_URL}/get-webrtc-session/?source=webapp`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success && data.session_id) {
+          console.log(`[EXTENSION BRIDGE] Found extension offer from session: ${data.session_id}`);
+          console.log("[EXTENSION BRIDGE] Extension offer SDP:", data.sdp.substring(0, 100) + "...");
+          
+          // Stop polling once we found an offer
+          if (extensionCheckIntervalRef.current) {
+            clearInterval(extensionCheckIntervalRef.current);
+            extensionCheckIntervalRef.current = null;
+            console.log("[EXTENSION BRIDGE] Stopped polling - found extension offer");
+          }
+          
+          await handleExtensionOffer(data);
+        }
+      } else {
+        const errorData = await response.json();
+        console.log("[EXTENSION BRIDGE] No offers available:", errorData.message);
+      }
+    } catch (error) {
+      console.error("[EXTENSION BRIDGE] Error checking for offers:", error);
+    }
+  };
+
+  const handleExtensionOffer = async (offerData) => {
+    try {
+      if (extensionSessionIdRef.current === offerData.session_id) {
+        return; // Already handling this session
+      }
+
+      console.log("[EXTENSION BRIDGE] Handling extension offer...");
+      console.log("[EXTENSION BRIDGE] Offer details:", {
+        session_id: offerData.session_id,
+        sdp_type: offerData.type,
+        sdp_preview: offerData.sdp.substring(0, 200) + "..."
+      });
+      extensionSessionIdRef.current = offerData.session_id;
+
+      // Create peer connection for extension
+      extensionPcRef.current = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
+      });
+
+      // Handle incoming audio stream from extension
+      let trackCount = 0;
+      extensionPcRef.current.ontrack = (event) => {
+        trackCount++;
+        console.log("[EXTENSION BRIDGE] 🎵 Received audio track from extension (#" + trackCount + "):", event.track.kind, event.track.label);
+        console.log("[EXTENSION BRIDGE] Track state:", {
+          readyState: event.track.readyState,
+          enabled: event.track.enabled,
+          muted: event.track.muted
+        });
+        console.log("[EXTENSION BRIDGE] 🔍 WebRTC connection state:", extensionPcRef.current.connectionState);
+        console.log("[EXTENSION BRIDGE] 🔍 WebRTC ICE connection state:", extensionPcRef.current.iceConnectionState);
+        
+        if (event.track.kind === 'audio') {
+          // Accumulate all audio tracks from extension
+          const currentStream = extensionAudioStream || new MediaStream();
+          console.log("[EXTENSION BRIDGE] 🔍 Current stream tracks:", currentStream.getAudioTracks().length);
+          console.log("[EXTENSION BRIDGE] 🔍 New track being added:", event.track.label);
+          
+          const newStream = new MediaStream([...currentStream.getAudioTracks(), event.track]);
+          
+          console.log("[EXTENSION BRIDGE] 🔍 New stream tracks:", newStream.getAudioTracks().length);
+          
+          setExtensionAudioStream(newStream);
+          setExtensionConnected(true);
+          
+          console.log("[EXTENSION BRIDGE] ✅ Extension audio track added - Total tracks:", newStream.getAudioTracks().length);
+          console.log("[EXTENSION BRIDGE] Stream details:", {
+            id: newStream.id,
+            active: newStream.active,
+            tracks: newStream.getAudioTracks().length,
+            trackLabels: newStream.getAudioTracks().map(t => t.label)
+          });
+          
+          // Check if we have both microphone and tab audio
+          const micTrack = newStream.getAudioTracks().find(track => 
+            track.label.toLowerCase().includes('microphone') || 
+            track.label.toLowerCase().includes('mic') ||
+            track.label.toLowerCase().includes('realtek')
+          );
+          const tabTrack = newStream.getAudioTracks().find(track => 
+            track.label.toLowerCase().includes('tab')
+          );
+          
+          if (micTrack && tabTrack) {
+            console.log("[EXTENSION BRIDGE] 🎤 Found both microphone and tab audio tracks!");
+            console.log("[EXTENSION BRIDGE] Microphone track:", micTrack.label);
+            console.log("[EXTENSION BRIDGE] Tab audio track:", tabTrack.label);
+          }
+          
+          // If we already have an active WebRTC session, update it to use extension audio
+          console.log("[EXTENSION BRIDGE] 🔍 Checking if we can switch to extension audio:", {
+            pcRefExists: !!pcRef.current,
+            streamRefExists: !!streamRef.current,
+            sessionConfigured: sessionConfigured
+          });
+          
+          if (pcRef.current && streamRef.current) {
+            console.log("[EXTENSION BRIDGE] 🔄 Switching existing session to extension audio");
+            switchToExtensionAudio(stream);
+          } else {
+            console.log("[EXTENSION BRIDGE] ⏳ Session not ready yet, will use extension audio when starting session");
+          }
+          
+          // Optional: Create audio element to monitor the stream
+          const audioElement = document.createElement('audio');
+          audioElement.srcObject = stream;
+          audioElement.muted = true; // Mute to prevent feedback
+          document.body.appendChild(audioElement);
+        }
+      };
+
+      extensionPcRef.current.onconnectionstatechange = () => {
+        console.log("[EXTENSION BRIDGE] Connection state:", extensionPcRef.current.connectionState);
+        
+        if (extensionPcRef.current.connectionState === 'connected') {
+          console.log("[EXTENSION BRIDGE] ✅ Connected to Chrome extension");
+          // Don't set extensionConnected here - wait for actual audio track
+        } else if (extensionPcRef.current.connectionState === 'disconnected' || 
+                   extensionPcRef.current.connectionState === 'failed') {
+          setExtensionConnected(false);
+          setExtensionAudioStream(null);
+          console.log("[EXTENSION BRIDGE] ❌ Disconnected from Chrome extension");
+        }
+      };
+
+      // Add ICE connection state change handler
+      extensionPcRef.current.oniceconnectionstatechange = () => {
+        console.log("[EXTENSION BRIDGE] ICE connection state:", extensionPcRef.current.iceConnectionState);
+      };
+
+      // Set remote description (the offer from extension)
+      await extensionPcRef.current.setRemoteDescription({
+        type: 'offer',
+        sdp: offerData.sdp
+      });
+
+      // Create answer
+      const answer = await extensionPcRef.current.createAnswer();
+      await extensionPcRef.current.setLocalDescription(answer);
+
+      // Send answer back to extension via backend
+      const answerResponse = await fetch(`${BACKEND_URL}/extension-webrtc-bridge/`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sdp: answer.sdp,
+          type: 'answer',
+          source: 'webapp',
+          session_id: offerData.session_id
+        })
+      });
+
+      if (answerResponse.ok) {
+        const answerResult = await answerResponse.json();
+        console.log("[EXTENSION BRIDGE] ✅ Answer sent to extension successfully:", answerResult);
+      } else {
+        const errorText = await answerResponse.text();
+        console.error("[EXTENSION BRIDGE] ❌ Failed to send answer:", answerResponse.status, errorText);
+        throw new Error('Failed to send answer to extension: ' + errorText);
+      }
+
+    } catch (error) {
+      console.error("[EXTENSION BRIDGE] Error handling extension offer:", error);
+      setExtensionConnected(false);
+    }
+  };
+
+  const stopExtensionAudioBridge = () => {
+    // Clear polling interval
+    if (extensionCheckIntervalRef.current) {
+      clearInterval(extensionCheckIntervalRef.current);
+      extensionCheckIntervalRef.current = null;
+    }
+
+    // Close peer connection
+    if (extensionPcRef.current) {
+      extensionPcRef.current.close();
+      extensionPcRef.current = null;
+    }
+
+    // Reset state
+    setExtensionConnected(false);
+    setExtensionAudioStream(null);
+    extensionSessionIdRef.current = null;
+    
+    console.log("[EXTENSION BRIDGE] Stopped extension audio bridge");
+  };
+
+  const switchToExtensionAudio = async (extensionStream) => {
+    try {
+      console.log("[EXTENSION BRIDGE] 🔄 Switching to extension audio...");
+      console.log("[EXTENSION BRIDGE] Extension stream details:", {
+        id: extensionStream.id,
+        active: extensionStream.active,
+        audioTracks: extensionStream.getAudioTracks().length
+      });
+      
+      // Get the new audio track from extension
+      const extensionAudioTracks = extensionStream.getAudioTracks();
+      if (extensionAudioTracks.length === 0) {
+        console.warn("[EXTENSION BRIDGE] No audio tracks in extension stream");
+        return;
+      }
+      
+      console.log("[EXTENSION BRIDGE] 🔍 Available extension tracks:", extensionAudioTracks.map((track, index) => ({
+        index,
+        id: track.id,
+        label: track.label,
+        kind: track.kind,
+        enabled: track.enabled,
+        muted: track.muted,
+        readyState: track.readyState
+      })));
+      
+      // Try to find the microphone track (not tab audio)
+      const micTrack = extensionAudioTracks.find(track => 
+        track.label.toLowerCase().includes('microphone') || 
+        track.label.toLowerCase().includes('mic') ||
+        track.label.toLowerCase().includes('realtek') ||
+        track.label.toLowerCase().includes('audio') ||
+        track.label.toLowerCase().includes('input')
+      );
+      
+      // If no mic track found, try to find any track that's not tab audio
+      const nonTabTrack = extensionAudioTracks.find(track => 
+        !track.label.toLowerCase().includes('tab') &&
+        !track.label.toLowerCase().includes('system') &&
+        !track.label.toLowerCase().includes('output')
+      );
+      
+      const newTrack = micTrack || nonTabTrack || extensionAudioTracks[0];
+      console.log("[EXTENSION BRIDGE] 🎤 Selected track for OpenAI:", {
+        selectedTrack: newTrack.label,
+        isMicTrack: !!micTrack,
+        isNonTabTrack: !!nonTabTrack,
+        totalTracks: extensionAudioTracks.length,
+        allTracks: extensionAudioTracks.map(t => t.label)
+      });
+      console.log("[EXTENSION BRIDGE] New track details:", {
+        id: newTrack.id,
+        label: newTrack.label,
+        kind: newTrack.kind,
+        readyState: newTrack.readyState,
+        enabled: newTrack.enabled,
+        muted: newTrack.muted
+      });
+      
+      // CRITICAL: Unmute the extension audio track if it's muted
+      if (newTrack.muted) {
+        console.log("[EXTENSION BRIDGE] 🔇 Track is muted - attempting to unmute");
+        newTrack.enabled = true;
+        
+        // Force unmute by setting the track properties
+        try {
+          // Try to access the track's internal properties to force unmute
+          if (newTrack._enabled !== undefined) {
+            newTrack._enabled = true;
+          }
+          
+          // Create a new stream with the track to ensure it's active
+          const newStream = new MediaStream([newTrack]);
+          console.log("[EXTENSION BRIDGE] 🔄 Created new stream with track to force unmute");
+          
+          // Update the stream reference
+          streamRef.current = newStream;
+          console.log("[EXTENSION BRIDGE] ✅ Updated stream reference with forced unmuted track");
+          
+          // Log the track state after our attempts
+          console.log("[EXTENSION BRIDGE] Track state after unmute attempt:", {
+            enabled: newTrack.enabled,
+            muted: newTrack.muted,
+            readyState: newTrack.readyState
+          });
+        } catch (error) {
+          console.warn("[EXTENSION BRIDGE] ⚠️ Could not force unmute track:", error);
+        }
+        
+        console.log("[EXTENSION BRIDGE] ✅ Track enabled, muted state:", newTrack.muted);
+      } else {
+        console.log("[EXTENSION BRIDGE] ✅ Track is already unmuted");
+      }
+      
+      // Stop the current local microphone track only if it's not the extension track
+      if (trackRef.current && trackRef.current !== newTrack) {
+        trackRef.current.stop();
+        console.log("[EXTENSION BRIDGE] Stopped local microphone");
+      } else {
+        console.log("[EXTENSION BRIDGE] Skipping track stop - already using extension track");
+      }
+      
+      // Update references to use extension audio
+      streamRef.current = extensionStream;
+      trackRef.current = newTrack;
+      
+      // Replace the track in the existing peer connection
+      if (pcRef.current) {
+        console.log("[EXTENSION BRIDGE] 🔍 Checking WebRTC connection state:", pcRef.current.connectionState);
+        const senders = pcRef.current.getSenders();
+        console.log("[EXTENSION BRIDGE] Current senders count:", senders.length);
+        
+        const audioSender = senders.find(sender => 
+          sender.track && sender.track.kind === 'audio'
+        );
+        
+        if (audioSender) {
+          console.log("[EXTENSION BRIDGE] Found existing audio sender, replacing track...");
+          console.log("[EXTENSION BRIDGE] Old track:", {
+            id: audioSender.track.id,
+            label: audioSender.track.label,
+            readyState: audioSender.track.readyState
+          });
+          
+          await audioSender.replaceTrack(newTrack);
+          console.log("[EXTENSION BRIDGE] ✅ Replaced audio track in WebRTC connection");
+          
+          // Verify the track was replaced
+          console.log("[EXTENSION BRIDGE] ✅ Track replacement verified:", {
+            newTrackId: audioSender.track?.id,
+            newTrackLabel: audioSender.track?.label
+          });
+        } else {
+          console.log("[EXTENSION BRIDGE] No existing audio sender found, adding new track...");
+          pcRef.current.addTrack(newTrack, extensionStream);
+          console.log("[EXTENSION BRIDGE] ✅ Added extension audio track to WebRTC connection");
+        }
+      } else {
+        console.warn("[EXTENSION BRIDGE] ❌ No peer connection available for track replacement");
+      }
+      
+      // Update audio processing pipeline to use extension audio
+      if (audioContextRef.current) {
+        console.log("[EXTENSION BRIDGE] 🔄 Updating audio processing pipeline for extension audio");
+        
+        // Create new audio context with extension stream
+        const newAudioContext = new (window.AudioContext || window.webkitAudioContext)({
+          sampleRate: 48000,
+          latencyHint: "interactive",
+        });
+        
+        const source = newAudioContext.createMediaStreamSource(extensionStream);
+        
+        // Create new analyser in the new context
+        const newAnalyser = newAudioContext.createAnalyser();
+        newAnalyser.fftSize = 2048;
+        newAnalyser.smoothingTimeConstant = 0.9;
+        newAnalyser.minDecibels = -80;
+        newAnalyser.maxDecibels = -20;
+        
+        // Connect source to analyser
+        source.connect(newAnalyser);
+        
+        // Update references
+        const oldAudioContext = audioContextRef.current;
+        audioContextRef.current = newAudioContext;
+        analyserRef.current = newAnalyser;
+        
+        // Close old audio context after a short delay
+        setTimeout(() => {
+          try {
+            oldAudioContext.close();
+            console.log("[EXTENSION BRIDGE] ✅ Closed old audio context");
+          } catch (e) {
+            console.log("[EXTENSION BRIDGE] Old audio context already closed");
+          }
+        }, 100);
+        
+        console.log("[EXTENSION BRIDGE] ✅ Created new audio context and analyser for extension audio");
+      }
+      
+      console.log("[EXTENSION BRIDGE] ✅ Successfully switched to extension audio");
+      console.log("[EXTENSION BRIDGE] 🎤 OpenAI should now receive audio input from Chrome extension");
+      
+    } catch (error) {
+      console.error("[EXTENSION BRIDGE] Failed to switch to extension audio:", error);
+    }
+  };
+
   const cleanupWebRTC = () => {
+    // Stop extension bridge
+    stopExtensionAudioBridge();
+
     // Clear any pending unmute timeouts
     if (audioStateRef.current.unmuteTimeoutId) {
       clearTimeout(audioStateRef.current.unmuteTimeoutId);
@@ -1486,9 +2071,12 @@ CRITICAL RULES:
             color="primary"
             onClick={startConversation}
             disabled={
-              !selectedProject || (!isStopped && conversation.length > 0)
+              !selectedProject || 
+              (!isStopped && conversation.length > 0) ||
+              !extensionConnected
             }
             sx={{ mr: 1 }}
+            title={!extensionConnected ? "Chrome Extension Required - Start extension in Google Meet first" : "Start Session"}
           >
             <PlayArrow fontSize="large" />
           </IconButton>
@@ -1852,17 +2440,42 @@ CRITICAL RULES:
           </FloatingButton>
         )}
 
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          {isAssistantSpeaking && "🎙️ AI is speaking - Microphone muted"}
-          {isListening && !isAssistantSpeaking && "👂 Listening - Speak now"}
-          {!isListening &&
-            !isAssistantSpeaking &&
-            sessionConfigured &&
-            "⏸️ Your turn to speak"}
-          {showDownloadButton &&
-            !isListening &&
-            "📊 Standup complete - Download Excel file available"}
-        </Typography>
+        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            {isAssistantSpeaking && "🎙️ AI is speaking - Extension audio muted"}
+            {isListening && !isAssistantSpeaking && extensionConnected && "👂 Listening via Google Meet - Speak now"}
+            {!isListening &&
+              !isAssistantSpeaking &&
+              sessionConfigured &&
+              extensionConnected &&
+              "⏸️ Your turn to speak in Google Meet"}
+            {!extensionConnected && !showDownloadButton && !isListening && "🔌 Chrome Extension Required - Start extension in Google Meet"}
+            {showDownloadButton &&
+              !isListening &&
+              "📊 Standup complete - Download Excel file available"}
+          </Typography>
+          
+          {/* Extension Connection Status */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Box
+              sx={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                bgcolor: extensionConnected ? 'success.main' : 'grey.400',
+                animation: extensionConnected ? 'pulse 2s infinite' : 'none',
+                '@keyframes pulse': {
+                  '0%': { opacity: 1 },
+                  '50%': { opacity: 0.5 },
+                  '100%': { opacity: 1 }
+                }
+              }}
+            />
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              Audio Source: {extensionConnected ? 'Chrome Extension (Google Meet)' : 'Extension Required'}
+            </Typography>
+          </Box>
+        </Box>
       </Box>
     </Box>
   );

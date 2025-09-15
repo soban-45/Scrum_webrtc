@@ -23,6 +23,8 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.conf import settings
+import uuid
+from django.core.cache import cache
 
 
 class EndConversationView(APIView):
@@ -295,5 +297,217 @@ class DownloadExcelView(APIView):
             return Response({"error": "Project not found"}, status=404)
         except Exception as e:
             return Response({"error": f"Failed to download Excel file: {str(e)}"}, status=500)
+
+
+# WebRTC Bridge for Chrome Extension <-> Web App Communication
+logger = logging.getLogger(__name__)
+
+# In-memory store for WebRTC signaling (use Redis in production)
+webrtc_sessions = {}
+
+@csrf_exempt
+@require_http_methods(["POST", "OPTIONS"])
+def extension_webrtc_bridge(request):
+    """WebRTC signaling bridge between Chrome extension and web app"""
+    
+    # Handle CORS preflight
+    if request.method == 'OPTIONS':
+        response = JsonResponse({})
+        response['Access-Control-Allow-Origin'] = '*'
+        response['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Extension-Id'
+        return response
+    
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+        sdp = data.get('sdp')
+        sdp_type = data.get('type')  # 'offer' or 'answer'
+        source = data.get('source')  # 'extension' or 'webapp'
+        session_id = data.get('session_id') or str(uuid.uuid4())
         
+        logger.info(f"WebRTC Bridge - Received {sdp_type} from {source}, session: {session_id}")
+        
+        if not sdp or not sdp_type or not source:
+            return JsonResponse({
+                'error': 'Missing required fields: sdp, type, source'
+            }, status=400)
+        
+        # Store the signaling data
+        if session_id not in webrtc_sessions:
+            webrtc_sessions[session_id] = {}
+            logger.info(f"Created new session: {session_id}")
+        
+        webrtc_sessions[session_id][f'{source}_{sdp_type}'] = {
+            'sdp': sdp,
+            'type': sdp_type,
+            'timestamp': now().isoformat()
+        }
+        
+        logger.info(f"Stored {source}_{sdp_type} for session {session_id}. Session now has: {list(webrtc_sessions[session_id].keys())}")
+        
+        # If this is an offer from extension, create a response for web app to pick up
+        if source == 'extension' and sdp_type == 'offer':
+            return JsonResponse({
+                'success': True,
+                'session_id': session_id,
+                'message': 'Offer stored, waiting for web app to connect'
+            })
+        
+        # If this is an answer from web app, return it to extension
+        elif source == 'webapp' and sdp_type == 'answer':
+            return JsonResponse({
+                'success': True,
+                'session_id': session_id,
+                'message': 'Answer stored for extension pickup'
+            })
+        
+        return JsonResponse({
+            'success': True,
+            'session_id': session_id,
+            'stored_data': webrtc_sessions[session_id]
+        })
+        
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Invalid JSON data'}, status=400)
+    except Exception as e:
+        logger.error(f"WebRTC Bridge error: {str(e)}", exc_info=True)
+        return JsonResponse({
+            'error': 'Server error',
+            'details': str(e)
+        }, status=500)
+
+
+@csrf_exempt  
+@require_http_methods(["GET", "OPTIONS"])
+def get_webrtc_session(request):
+    """Get WebRTC session data for web app"""
+    
+    # Handle CORS preflight
+    if request.method == 'OPTIONS':
+        response = JsonResponse({})
+        response['Access-Control-Allow-Origin'] = '*'
+        response['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
+        response['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
+        return response
+    
+    try:
+        session_id = request.GET.get('session_id')
+        source = request.GET.get('source', 'webapp')
+        
+        # Web app looking for any available extension offers
+        if source == 'webapp' and not session_id:
+            logger.info(f"WebApp looking for extension offers. Available sessions: {list(webrtc_sessions.keys())}")
+            
+            # Look for any session with an extension offer that hasn't been claimed
+            for sid, session_data in webrtc_sessions.items():
+                logger.info(f"Checking session {sid}: {list(session_data.keys())}")
+                offer_data = session_data.get('extension_offer')
+                if offer_data and not session_data.get('webapp_claimed', False):
+                    # Mark this session as claimed by webapp
+                    webrtc_sessions[sid]['webapp_claimed'] = True
+                    logger.info(f"WebApp claimed session {sid} with offer")
+                    return JsonResponse({
+                        'success': True,
+                        'sdp': offer_data['sdp'],
+                        'type': offer_data['type'],
+                        'session_id': sid
+                    })
+            
+            # No available offers found
+            logger.info("No extension offers available for webapp")
+            return JsonResponse({
+                'success': False,
+                'message': 'No extension offers available'
+            }, status=404)
+        
+        if not session_id:
+            return JsonResponse({'error': 'session_id parameter required'}, status=400)
+        
+        if session_id not in webrtc_sessions:
+            return JsonResponse({'error': 'Session not found'}, status=404)
+        
+        session_data = webrtc_sessions[session_id]
+        
+        # Web app looking for specific extension offer
+        if source == 'webapp':
+            offer_data = session_data.get('extension_offer')
+            if offer_data:
+                return JsonResponse({
+                    'success': True,
+                    'sdp': offer_data['sdp'],
+                    'type': offer_data['type'],
+                    'session_id': session_id
+                })
+            else:
+                return JsonResponse({
+                    'success': False,
+                    'message': 'No extension offer available yet'
+                }, status=404)
+        
+        # Extension looking for webapp answer  
+        elif source == 'extension':
+            answer_data = session_data.get('webapp_answer')
+            if answer_data:
+                return JsonResponse({
+                    'success': True,
+                    'sdp': answer_data['sdp'],
+                    'type': answer_data['type'],
+                    'session_id': session_id
+                })
+            else:
+                return JsonResponse({
+                    'success': False,
+                    'message': 'No webapp answer available yet'
+                }, status=404)
+        
+        return JsonResponse({'error': 'Invalid source parameter'}, status=400)
+        
+    except Exception as e:
+        logger.error(f"Get WebRTC session error: {str(e)}", exc_info=True)
+        return JsonResponse({
+            'error': 'Server error',
+            'details': str(e)
+        }, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST", "OPTIONS"])
+def extension_audio_status(request):
+    """Endpoint for extension to notify about audio stream status"""
+    
+    # Handle CORS preflight
+    if request.method == 'OPTIONS':
+        response = JsonResponse({})
+        response['Access-Control-Allow-Origin'] = '*'
+        response['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
+        return response
+    
+    try:
+        data = json.loads(request.body.decode('utf-8'))
+        session_id = data.get('session_id')
+        status = data.get('status')  # 'connected', 'disconnected', 'streaming'
+        audio_info = data.get('audio_info', {})
+        
+        logger.info(f"Extension audio status: {status} for session {session_id}")
+        
+        # Store status for web app to query
+        cache.set(f'audio_status_{session_id}', {
+            'status': status,
+            'audio_info': audio_info,
+            'timestamp': now().isoformat()
+        }, timeout=300)  # 5 minutes
+        
+        return JsonResponse({
+            'success': True,
+            'message': f'Status {status} recorded for session {session_id}'
+        })
+        
+    except Exception as e:
+        logger.error(f"Extension audio status error: {str(e)}", exc_info=True)
+        return JsonResponse({
+            'error': 'Server error',
+            'details': str(e)
+        }, status=500)
+
 
