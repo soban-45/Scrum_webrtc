@@ -8,14 +8,15 @@ let activeMediaStream = null;
 // Audio capture components
 let micStream = null;
 let systemStream = null;
-let audioContext = null;
-let micAnalyzer = null;
-let systemAnalyzer = null;
-let audioLevelInterval = null;
 
-// WebSocket connection to Voice Assistant
-let websocket = null;
-let audioProcessor = null;
+// Realtime transcription (WebRTC → OpenAI) state
+const BACKEND_URL = (typeof window !== 'undefined' && window.localStorage && localStorage.getItem('SCRUM_BACKEND_URL')) || 'http://localhost:8000';
+let micRTC = null;    // { pc, dc, stop }
+let systemRTC = null; // { pc, dc, stop }
+let micButtonRef = null; // Google Meet mic button reference
+let micSyncObserver = null;
+let micSyncInterval = null;
+let lastMicMutedState = null;
 
 // Create and show the popup card
 function showPopupCard() {
@@ -70,90 +71,23 @@ function createPopupHTML() {
   `;
 }
 
-// WebSocket connection functions
-function connectToVoiceAssistant() {
-  try {
-    console.log("[SCRUM] Connecting to Voice Assistant WebSocket...");
-    
-    websocket = new WebSocket('ws://localhost:8080/extension-audio');
-    
-    websocket.onopen = () => {
-      console.log("[SCRUM] ✅ Connected to Voice Assistant");
-      // Register as extension
-      websocket.send(JSON.stringify({
-        type: 'register_extension'
-      }));
-    };
-    
-    websocket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        
-        if (data.type === 'voiceassistant_connected') {
-          console.log("[SCRUM] 🎤 Voice Assistant is ready");
-        }
-        
-        else if (data.type === 'start_audio_capture') {
-          console.log("[SCRUM] 🎵 Starting audio capture for Voice Assistant");
-          startAudioCapture();
-        }
-        
-        else if (data.type === 'stop_audio_capture') {
-          console.log("[SCRUM] 🛑 Stopping audio capture");
-          stopAudioCapture();
-        }
-        
-      } catch (error) {
-        console.error("[SCRUM] Error processing WebSocket message:", error);
-      }
-    };
-    
-    websocket.onerror = (error) => {
-      console.error("[SCRUM] WebSocket error:", error);
-    };
-    
-    websocket.onclose = () => {
-      console.log("[SCRUM] WebSocket connection closed");
-      websocket = null;
-    };
-    
-  } catch (error) {
-    console.error("[SCRUM] Failed to connect to Voice Assistant:", error);
-  }
-}
-
-function disconnectFromVoiceAssistant() {
-  if (websocket) {
-    websocket.close();
-    websocket = null;
-    console.log("[SCRUM] Disconnected from Voice Assistant");
-  }
-}
-
 // Audio capture functions
 async function startAudioCapture() {
   try {
     console.log("[SCRUM] Starting audio capture...");
     
-    // Initialize audio context
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    console.log("[SCRUM] Audio context initialized:", {
-      sampleRate: audioContext.sampleRate,
-      state: audioContext.state
-    });
-
     // Capture microphone
     await captureMicrophone();
     
     // Capture system audio with multiple methods
     await captureSystemAudio();
 
-    // Start audio level monitoring (console only)
-    startAudioLevelMonitoring();
-    
-    // Start audio processing for Voice Assistant
-    startAudioProcessing();
-    
+    // Start realtime transcription for mic (you) and system (others)
+    await startRealtimeTranscribers();
+
+    // Start syncing Meet mic mute state → browser mic track
+    startMeetMicSync();
+
     console.log("[SCRUM] Audio capture started successfully");
     
   } catch (error) {
@@ -180,9 +114,6 @@ async function captureMicrophone() {
       trackLabels: micStream.getAudioTracks().map(track => track.label)
     });
 
-    // Setup microphone audio analyzer
-    setupMicrophoneAnalyzer();
-
   } catch (error) {
     if (error.name === 'NotAllowedError') {
       throw new Error('Microphone access denied. Please allow microphone permissions.');
@@ -199,7 +130,6 @@ async function captureSystemAudio() {
     if (activeMediaStream) {
       console.log("[SCRUM] Using existing tab capture stream for system audio");
       systemStream = activeMediaStream;
-      setupSystemAudioAnalyzer();
       return;
     }
 
@@ -208,7 +138,6 @@ async function captureSystemAudio() {
       console.log("[SCRUM] Attempting Chrome Tab Capture API...");
       systemStream = await captureWithTabCaptureAPI();
       console.log("[SCRUM] Chrome Tab Capture successful");
-      setupSystemAudioAnalyzer();
       return;
     } catch (tabError) {
       console.warn("[SCRUM] Chrome Tab Capture failed:", tabError);
@@ -219,7 +148,6 @@ async function captureSystemAudio() {
       console.log("[SCRUM] Attempting Display Media API...");
       systemStream = await captureWithDisplayMedia();
       console.log("[SCRUM] Display Media capture successful");
-      setupSystemAudioAnalyzer();
       return;
     } catch (displayError) {
       console.warn("[SCRUM] Display Media capture failed:", displayError);
@@ -307,227 +235,19 @@ async function captureWithDisplayMedia() {
   return stream;
 }
 
-function setupMicrophoneAnalyzer() {
-  if (audioContext && micStream) {
-    micAnalyzer = audioContext.createAnalyser();
-    micAnalyzer.fftSize = 256;
-    const micSource = audioContext.createMediaStreamSource(micStream);
-    micSource.connect(micAnalyzer);
-    console.log("[SCRUM] Microphone analyzer setup complete");
-  }
-}
-
-function setupSystemAudioAnalyzer() {
-  if (audioContext && systemStream) {
-    try {
-      systemAnalyzer = audioContext.createAnalyser();
-      systemAnalyzer.fftSize = 256;
-      const systemSource = audioContext.createMediaStreamSource(systemStream);
-      systemSource.connect(systemAnalyzer);
-      console.log("[SCRUM] System audio analyzer setup complete");
-    } catch (error) {
-      console.warn("[SCRUM] System audio analyzer setup failed:", error);
-    }
-  }
-}
-
-function startAudioLevelMonitoring() {
-  if (audioLevelInterval) {
-    clearInterval(audioLevelInterval);
-  }
-
-  audioLevelInterval = setInterval(() => {
-    const levels = getAudioLevels();
-    
-    // Console logging for debugging
-    if (levels.mic > 0.1 || levels.system > 0.1) {
-      console.log("[SCRUM] Audio Levels - Mic:", (levels.mic * 100).toFixed(1) + "%, System:", (levels.system * 100).toFixed(1) + "%");
-    }
-  }, 200); // Update every 200ms for console logging
-}
-
-function getAudioLevels() {
-  const levels = { mic: 0, system: 0 };
-
-  // Get microphone level
-  if (micAnalyzer) {
-    const micData = new Uint8Array(micAnalyzer.frequencyBinCount);
-    micAnalyzer.getByteFrequencyData(micData);
-    levels.mic = Math.max(...micData) / 255;
-  }
-
-  // Get system audio level
-  if (systemAnalyzer) {
-    const systemData = new Uint8Array(systemAnalyzer.frequencyBinCount);
-    systemAnalyzer.getByteFrequencyData(systemData);
-    levels.system = Math.max(...systemData) / 255;
-  }
-
-  return levels;
-}
-
-function startAudioProcessing() {
-  if (!audioContext || !websocket) {
-    console.warn("[SCRUM] Cannot start audio processing - missing audio context or WebSocket");
-    return;
-  }
-
-  try {
-    console.log("[SCRUM] Starting audio processing for Voice Assistant...");
-    
-    // Use the modern approach with MediaRecorder for better compatibility
-    let combinedStream = null;
-    
-    // Create a combined stream from microphone and system audio
-    if (micStream && systemStream) {
-      // Combine both streams
-      const micTracks = micStream.getAudioTracks();
-      const systemTracks = systemStream.getAudioTracks();
-      combinedStream = new MediaStream([...micTracks, ...systemTracks]);
-    } else if (micStream) {
-      combinedStream = micStream;
-    } else if (systemStream) {
-      combinedStream = systemStream;
-    }
-    
-    if (!combinedStream) {
-      console.error("[SCRUM] No audio streams available for processing");
-      return;
-    }
-    
-    // Use MediaRecorder for audio capture (more reliable than ScriptProcessor)
-    const mediaRecorder = new MediaRecorder(combinedStream, {
-      mimeType: 'audio/webm;codecs=opus',
-      audioBitsPerSecond: 128000
-    });
-    
-    let audioChunks = [];
-    
-    mediaRecorder.ondataavailable = (event) => {
-      if (event.data.size > 0) {
-        audioChunks.push(event.data);
-        
-        // Convert blob to array buffer and send
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (websocket && websocket.readyState === WebSocket.OPEN) {
-            const arrayBuffer = reader.result;
-            const uint8Array = new Uint8Array(arrayBuffer);
-            
-            websocket.send(JSON.stringify({
-              type: 'audio_data',
-              audioData: Array.from(uint8Array),
-              timestamp: Date.now(),
-              sampleRate: audioContext.sampleRate,
-              mimeType: 'audio/webm;codecs=opus'
-            }));
-          }
-        };
-        reader.readAsArrayBuffer(event.data);
-      }
-    };
-    
-    mediaRecorder.onerror = (error) => {
-      console.error("[SCRUM] MediaRecorder error:", error);
-    };
-    
-    // Start recording with small time slices for real-time streaming
-    mediaRecorder.start(100); // Record in 100ms chunks
-    
-    // Store the media recorder for cleanup
-    audioProcessor = mediaRecorder;
-    
-    console.log("[SCRUM] Audio processing started successfully with MediaRecorder");
-    
-  } catch (error) {
-    console.error("[SCRUM] Error starting audio processing:", error);
-    
-    // Fallback to the old method if MediaRecorder fails
-    console.log("[SCRUM] Falling back to ScriptProcessor method...");
-    startAudioProcessingFallback();
-  }
-}
-
-function startAudioProcessingFallback() {
-  try {
-    console.log("[SCRUM] Starting fallback audio processing...");
-    
-    // Create a processor node to capture audio data (deprecated but functional)
-    const bufferSize = 4096;
-    audioProcessor = audioContext.createScriptProcessor(bufferSize, 1, 1);
-    
-    // Connect microphone to processor
-    if (micStream) {
-      const micSource = audioContext.createMediaStreamSource(micStream);
-      micSource.connect(audioProcessor);
-    }
-    
-    // Connect system audio to processor
-    if (systemStream) {
-      const systemSource = audioContext.createMediaStreamSource(systemStream);
-      systemSource.connect(audioProcessor);
-    }
-    
-    // Process audio data
-    audioProcessor.onaudioprocess = (event) => {
-      if (!websocket || websocket.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      
-      try {
-        const inputBuffer = event.inputBuffer;
-        const inputData = inputBuffer.getChannelData(0);
-        
-        // Convert Float32Array to ArrayBuffer for transmission
-        const audioData = new Float32Array(inputData);
-        const arrayBuffer = audioData.buffer.slice(audioData.byteOffset, audioData.byteOffset + audioData.byteLength);
-        
-        // Send audio data to Voice Assistant
-        websocket.send(JSON.stringify({
-          type: 'audio_data',
-          audioData: Array.from(new Uint8Array(arrayBuffer)),
-          timestamp: Date.now(),
-          sampleRate: audioContext.sampleRate
-        }));
-        
-      } catch (error) {
-        console.error("[SCRUM] Error processing audio data:", error);
-      }
-    };
-    
-    console.log("[SCRUM] Fallback audio processing started successfully");
-    
-  } catch (error) {
-    console.error("[SCRUM] Error starting fallback audio processing:", error);
-  }
-}
-
-function stopAudioProcessing() {
-  if (audioProcessor) {
-    if (audioProcessor.stop) {
-      // MediaRecorder
-      audioProcessor.stop();
-    } else {
-      // ScriptProcessor
-      audioProcessor.disconnect();
-    }
-    audioProcessor = null;
-    console.log("[SCRUM] Audio processing stopped");
-  }
-}
-
 async function stopAudioCapture() {
   try {
     console.log("[SCRUM] Stopping audio capture...");
     
-    // Stop audio processing
-    stopAudioProcessing();
-    
-    // Stop audio level monitoring
-    if (audioLevelInterval) {
-      clearInterval(audioLevelInterval);
-      audioLevelInterval = null;
+    // Stop realtime transcription
+    try {
+      await stopRealtimeTranscribers();
+    } catch (e) {
+      console.warn("[SCRUM] Realtime transcribers stop failed:", e);
     }
+
+    // Stop Meet mic sync
+    stopMeetMicSync();
 
     // Stop microphone stream
     if (micStream) {
@@ -547,17 +267,6 @@ async function stopAudioCapture() {
     }
     systemStream = null;
     
-    // Clean up analyzers
-    micAnalyzer = null;
-    systemAnalyzer = null;
-
-    // Close audio context
-    if (audioContext) {
-      await audioContext.close();
-      audioContext = null;
-      console.log("[SCRUM] Audio context closed");
-    }
-
     console.log("[SCRUM] Audio capture stopped successfully");
 
   } catch (error) {
@@ -565,6 +274,287 @@ async function stopAudioCapture() {
   }
 }
 
+// ---------------------------
+// Realtime transcription logic
+// ---------------------------
+
+async function startRealtimeTranscribers() {
+  // Mic → "you"
+  if (micStream && !micRTC) {
+    try {
+      micRTC = await createRealtimeTranscriber(micStream, 'you');
+    } catch (e) {
+      console.warn('[SCRUM] Failed to start mic transcriber:', e);
+    }
+  }
+
+  // System/tab → "others"
+  if (systemStream && !systemRTC) {
+    try {
+      systemRTC = await createRealtimeTranscriber(systemStream, 'others');
+    } catch (e) {
+      console.warn('[SCRUM] Failed to start system transcriber:', e);
+    }
+  }
+}
+
+async function stopRealtimeTranscribers() {
+  if (micRTC && typeof micRTC.stop === 'function') {
+    try { await micRTC.stop(); } catch (_) {}
+  }
+  micRTC = null;
+
+  if (systemRTC && typeof systemRTC.stop === 'function') {
+    try { await systemRTC.stop(); } catch (_) {}
+  }
+  systemRTC = null;
+}
+
+async function createRealtimeTranscriber(stream, label) {
+  console.log(`[SCRUM][${label}] Starting realtime transcriber...`);
+
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+
+  // Optional: attach remote audio (muted) if model sends any audio back
+  pc.ontrack = (event) => {
+    try {
+      const remoteAudio = document.getElementById(`scrum-remote-audio-${label}`) || (() => {
+        const el = document.createElement('audio');
+        el.id = `scrum-remote-audio-${label}`;
+        el.autoplay = true;
+        el.muted = true;
+        el.style.display = 'none';
+        document.body.appendChild(el);
+        return el;
+      })();
+      remoteAudio.srcObject = event.streams[0];
+    } catch (e) {
+      console.warn(`[SCRUM][${label}] Failed to attach remote audio:`, e);
+    }
+  };
+
+  const dc = pc.createDataChannel('oai-events', { ordered: true, protocol: 'json' });
+
+  function sendData(msg) {
+    try {
+      if (dc.readyState === 'open') {
+        dc.send(JSON.stringify(msg));
+      }
+    } catch (e) {
+      console.warn(`[SCRUM][${label}] Failed to send data on DC:`, e);
+    }
+  }
+
+  dc.addEventListener('open', () => {
+    console.log(`[SCRUM][${label}] Data channel opened - sending session.update`);
+    const sessionUpdate = {
+      type: 'session.update',
+      session: {
+        turn_detection: {
+          type: 'server_vad',
+          threshold: 0.6,
+          prefix_padding_ms: 500,
+          silence_duration_ms: 2000
+        },
+        input_audio_transcription: {
+          model: 'whisper-1',
+          language: 'en'
+        }
+      }
+    };
+    sendData(sessionUpdate);
+  });
+
+  dc.addEventListener('message', (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      handleRealtimeEventForLabel(data, label);
+    } catch (e) {
+      // Non-JSON messages can be ignored
+    }
+  });
+
+  // Add the audio track to peer connection
+  const [audioTrack] = stream.getAudioTracks();
+  if (audioTrack) {
+    pc.addTrack(audioTrack, stream);
+  } else {
+    console.warn(`[SCRUM][${label}] No audio track to add`);
+  }
+
+  // Offer/answer via backend signaling
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+
+  const resp = await fetch(`${BACKEND_URL}/webrtc-signal/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sdp: pc.localDescription.sdp,
+      session_params: {
+        model: 'gpt-4o-realtime-preview-2024-12-17'
+      }
+    })
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(`Signaling failed (${resp.status}): ${text}`);
+  }
+
+  const { sdp } = await resp.json();
+  await pc.setRemoteDescription({ type: 'answer', sdp });
+
+  async function stop() {
+    try { dc.close(); } catch (_) {}
+    try { pc.getSenders().forEach(s => { try { s.track && s.track.stop(); } catch (_) {} }); } catch (_) {}
+    try { pc.close(); } catch (_) {}
+    console.log(`[SCRUM][${label}] Realtime transcriber stopped`);
+  }
+
+  console.log(`[SCRUM][${label}] Realtime transcriber running`);
+  return { pc, dc, stop };
+}
+
+function handleRealtimeEventForLabel(event, label) {
+  // Live deltas of user input transcription
+  if (event.type === 'conversation.item.input_audio_transcription.delta') {
+    if (event.delta) {
+      console.log(`[SCRUM][${label}]`, 'Δ', event.delta);
+    }
+    return;
+  }
+
+  // Final transcript for a segment
+  if (event.type === 'conversation.item.input_audio_transcription.completed') {
+    const text = (event.transcript || '').trim();
+    if (text) {
+      console.log(`[SCRUM][${label}]`, '✓', text);
+    }
+    return;
+  }
+}
+
+// ---------------------------
+// Google Meet mic mute sync
+// ---------------------------
+
+function startMeetMicSync() {
+  try {
+    // Try to find the mic button by aria-label variations
+    micButtonRef = findMeetMicButton();
+    lastMicMutedState = null; // reset
+
+    // Observe changes in attributes which may signal mute/unmute
+    if (micButtonRef && typeof MutationObserver !== 'undefined') {
+      micSyncObserver = new MutationObserver(() => syncMicStateFromMeet());
+      micSyncObserver.observe(micButtonRef, { attributes: true, attributeFilter: ['aria-label', 'data-is-muted', 'data-tooltip'] });
+    }
+
+    // Polling fallback: sometimes Meet updates are elsewhere; scan periodically
+    if (!micSyncInterval) {
+      micSyncInterval = setInterval(() => {
+        if (!isSessionActive) return; // only while active
+        if (!micButtonRef) micButtonRef = findMeetMicButton();
+        syncMicStateFromMeet();
+      }, 800);
+    }
+
+    // Initial sync
+    syncMicStateFromMeet();
+  } catch (e) {
+    console.warn('[SCRUM] Failed to start Meet mic sync:', e);
+  }
+}
+
+function stopMeetMicSync() {
+  try { if (micSyncInterval) clearInterval(micSyncInterval); } catch (_) {}
+  micSyncInterval = null;
+  try { micSyncObserver && micSyncObserver.disconnect(); } catch (_) {}
+  micSyncObserver = null;
+  micButtonRef = null;
+  lastMicMutedState = null;
+}
+
+function findMeetMicButton() {
+  // Meet has buttons with aria-label like "Turn off microphone (Ctrl + D)" or "Turn on microphone..."
+  // We look for a button with a microphone role/icon or tooltip
+  const candidates = [
+    ...document.querySelectorAll('button[aria-label*="microphone" i]'),
+    ...document.querySelectorAll('button[data-tooltip*="microphone" i]'),
+    ...document.querySelectorAll('button[aria-label*="mic" i]')
+  ];
+  // Prefer the one in the call controls toolbar
+  const toolbar = document.querySelector('[aria-label="Call controls"]');
+  if (toolbar) {
+    const inToolbar = candidates.filter(btn => toolbar.contains(btn));
+    if (inToolbar.length) return inToolbar[0];
+  }
+  return candidates[0] || null;
+}
+
+function isMeetMicMutedFromLabel(label) {
+  if (!label) return null;
+  const s = label.toLowerCase();
+  // When mic is currently ON, label often offers the action "Turn off microphone"
+  // When mic is currently OFF, label often offers "Turn on microphone"
+  if (s.includes('turn on microphone')) return true;   // currently muted
+  if (s.includes('turn off microphone')) return false; // currently unmuted
+  if (s.includes('muted')) return true;
+  if (s.includes('unmuted')) return false;
+  return null; // unknown
+}
+
+function readMeetMicMutedState() {
+  if (!micButtonRef) return null;
+  const aria = micButtonRef.getAttribute('aria-label') || '';
+  const dataIsMuted = micButtonRef.getAttribute('data-is-muted');
+  const tooltip = micButtonRef.getAttribute('data-tooltip') || '';
+
+  // Prefer aria-label heuristic
+  const fromAria = isMeetMicMutedFromLabel(aria);
+  if (fromAria !== null) return fromAria;
+
+  // Fallback to data attributes / tooltip hints
+  if (typeof dataIsMuted === 'string') {
+    if (dataIsMuted === 'true') return true;
+    if (dataIsMuted === 'false') return false;
+  }
+  const fromTip = isMeetMicMutedFromLabel(tooltip);
+  if (fromTip !== null) return fromTip;
+
+  return null;
+}
+
+function syncMicStateFromMeet() {
+  if (!isSessionActive) return;
+  const muted = readMeetMicMutedState();
+  if (muted === null) return; // unknown
+  if (muted === lastMicMutedState) return; // no change
+  lastMicMutedState = muted;
+
+  // Toggle our mic track enabled flag
+  if (micStream) {
+    const tracks = micStream.getAudioTracks();
+    for (const t of tracks) {
+      t.enabled = !muted;
+    }
+  }
+
+  // Also toggle any sender track on active PC (micRTC)
+  if (micRTC && micRTC.pc) {
+    const senders = micRTC.pc.getSenders ? micRTC.pc.getSenders() : [];
+    for (const s of senders) {
+      if (s.track && s.track.kind === 'audio') {
+        s.track.enabled = !muted;
+      }
+    }
+  }
+
+  console.log('[SCRUM] Synced mic', muted ? 'muted' : 'unmuted', 'from Google Meet');
+}
 // Make popup draggable
 function makeDraggable(popup) {
   const header = popup.querySelector('#popup-header');
@@ -695,14 +685,11 @@ function setupPopupEventListeners(popup) {
 
       activeMediaStream = await navigator.mediaDevices.getUserMedia(constraints);
 
-      // Connect to Voice Assistant
-      connectToVoiceAssistant();
-
       // Start audio capture after getting the media stream
       await startAudioCapture();
 
       isSessionActive = true;
-      console.log("[SCRUM] Session started and capturing tab with audio monitoring");
+      console.log("[SCRUM] Session started and capturing tab audio");
       refreshPopup();
       
     } catch (err) {
@@ -740,9 +727,6 @@ function setupPopupEventListeners(popup) {
       console.warn("[SCRUM] Media stream cleanup failed:", e);
     }
     activeMediaStream = null;
-
-    // Disconnect from Voice Assistant
-    disconnectFromVoiceAssistant();
 
     isSessionActive = false;
     console.log("[SCRUM] Session stopped and capture cleaned up");
@@ -818,28 +802,12 @@ function loadPopupStyles() {
   (document.head || document.documentElement).appendChild(link);
 }
 
-// Debug functions for console testing
-window.getScrumAudioLevels = () => {
-  const levels = getAudioLevels();
-  console.log("[SCRUM] Current Audio Levels:", {
-    microphone: (levels.mic * 100).toFixed(1) + "%",
-    system: (levels.system * 100).toFixed(1) + "%",
-    isSessionActive,
-    hasMicStream: !!micStream,
-    hasSystemStream: !!systemStream,
-    hasAudioContext: !!audioContext
-  });
-  return levels;
-};
-
 window.getScrumSessionInfo = () => {
   console.log("[SCRUM] Session Info:", {
     isSessionActive,
     hasActiveMediaStream: !!activeMediaStream,
     hasMicStream: !!micStream,
     hasSystemStream: !!systemStream,
-    hasAudioContext: !!audioContext,
-    audioContextState: audioContext?.state,
     micStreamTracks: micStream?.getAudioTracks().length || 0,
     systemStreamTracks: systemStream?.getAudioTracks().length || 0
   });

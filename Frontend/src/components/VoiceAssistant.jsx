@@ -61,14 +61,6 @@ function VoiceAssistant() {
   const analyserRef = useRef(null);
   const audioProcessorRef = useRef(null);
   const noiseSuppressionRef = useRef(null);
-  
-  // Extension audio connection state
-  const extensionAudioRef = useRef(null);
-  const extensionWebSocketRef = useRef(null);
-  const extensionAudioContextRef = useRef(null);
-  const extensionAnalyserRef = useRef(null);
-  const extensionAudioBufferRef = useRef([]);
-  const extensionAudioProcessorRef = useRef(null);
 
   // Session state
   const [sessionConfigured, setSessionConfigured] = useState(false);
@@ -473,19 +465,108 @@ CRITICAL RULES:
 
   const setupWebRTC = async () => {
     try {
-      // Create audio context for processing extension audio
+      // Enhanced microphone settings optimized for headphones
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 48000,
+          channelCount: 1,
+          latency: 0.01,
+          volume: 0.7, // Reduced volume to prevent feedback with headphones
+          // Chrome-specific enhanced settings for headphones
+          googEchoCancellation: true,
+          googAutoGainControl: true,
+          googNoiseSuppression: true,
+          googHighpassFilter: true,
+          googEchoCancellation2: true,
+          googDAEchoCancellation: true,
+          googTypingNoiseDetection: true,
+          googBeamforming: true,
+          googArrayGeometry: true,
+          googAudioMirroring: false,
+          // Additional headphone-specific settings
+          googNoiseSuppression2: true,
+          googEchoCancellation3: true,
+          googAecRefDelay: 0.01,
+          googAecExtendedFilter: true,
+        },
+      });
+
+      streamRef.current = stream;
+      const [track] = stream.getAudioTracks();
+      trackRef.current = track;
+      console.log(
+        "Microphone access granted with headphone optimization:",
+        track.label,
+      );
+
+      // Enhanced audio processing pipeline for headphones
       audioContextRef.current = new (window.AudioContext ||
         window.webkitAudioContext)({
         sampleRate: 48000,
         latencyHint: "interactive",
       });
 
-      // Create analyser for volume monitoring
+      const source = audioContextRef.current.createMediaStreamSource(stream);
+
+      // Create analyser for volume monitoring with headphone-optimized settings
       analyserRef.current = audioContextRef.current.createAnalyser();
-      analyserRef.current.fftSize = 2048;
-      analyserRef.current.smoothingTimeConstant = 0.9;
-      analyserRef.current.minDecibels = -80;
+      analyserRef.current.fftSize = 2048; // Higher resolution for better headphone detection
+      analyserRef.current.smoothingTimeConstant = 0.9; // More aggressive smoothing
+      analyserRef.current.minDecibels = -80; // Better sensitivity for headphones
       analyserRef.current.maxDecibels = -20;
+
+      // Multi-stage audio processing for headphones
+      let audioChain = source;
+
+      // 1. High-pass filter to remove low-frequency noise
+      if (audioContextRef.current.createBiquadFilter) {
+        const highPassFilter = audioContextRef.current.createBiquadFilter();
+        highPassFilter.type = "highpass";
+        highPassFilter.frequency.setValueAtTime(
+          100,
+          audioContextRef.current.currentTime,
+        );
+        highPassFilter.Q.setValueAtTime(
+          0.7,
+          audioContextRef.current.currentTime,
+        );
+        audioChain.connect(highPassFilter);
+        audioChain = highPassFilter;
+      }
+
+      // 2. Dynamic range compressor for consistent levels
+      if (audioContextRef.current.createDynamicsCompressor) {
+        const compressor = audioContextRef.current.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(
+          -30,
+          audioContextRef.current.currentTime,
+        ); // More aggressive for headphones
+        compressor.knee.setValueAtTime(40, audioContextRef.current.currentTime);
+        compressor.ratio.setValueAtTime(8, audioContextRef.current.currentTime);
+        compressor.attack.setValueAtTime(
+          0.001,
+          audioContextRef.current.currentTime,
+        ); // Faster attack
+        compressor.release.setValueAtTime(
+          0.1,
+          audioContextRef.current.currentTime,
+        ); // Faster release
+        audioChain.connect(compressor);
+        audioChain = compressor;
+      }
+
+      // 3. Noise gate to prevent headphone bleed
+      const noiseGate = audioContextRef.current.createGain();
+      noiseGate.gain.setValueAtTime(0.2, audioContextRef.current.currentTime); // Lower threshold
+      noiseSuppressionRef.current = noiseGate;
+      audioChain.connect(noiseGate);
+      audioChain = noiseGate;
+
+      // Connect to analyser for monitoring
+      audioChain.connect(analyserRef.current);
 
       // Create WebRTC peer connection
       pcRef.current = new RTCPeerConnection({
@@ -509,6 +590,9 @@ CRITICAL RULES:
       });
 
       setupDataChannel();
+
+      // Add audio track to WebRTC
+      pcRef.current.addTrack(track, stream);
 
       // Handle remote audio stream
       pcRef.current.ontrack = (event) => {
@@ -561,245 +645,13 @@ CRITICAL RULES:
         );
       };
 
-      // Setup extension audio connection
-      await setupExtensionAudioConnection();
+      // Monitor volume levels
+      monitorAudioLevels();
 
       return true;
     } catch (error) {
       console.error("WebRTC setup error:", error);
       throw error;
-    }
-  };
-
-  const setupExtensionAudioConnection = async () => {
-    try {
-      console.log("🔌 Setting up extension audio connection...");
-      
-      // Create WebSocket connection to extension
-      const wsUrl = `ws://localhost:8080/extension-audio`;
-      extensionWebSocketRef.current = new WebSocket(wsUrl);
-      
-      extensionWebSocketRef.current.onopen = () => {
-        console.log("✅ Extension WebSocket connected");
-        // Register as voice assistant
-        extensionWebSocketRef.current.send(JSON.stringify({
-          type: 'register_voiceassistant'
-        }));
-      };
-      
-      extensionWebSocketRef.current.onmessage = async (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          console.log(`📨 WebSocket message received:`, data.type, data);
-          
-          if (data.type === 'extension_connected') {
-            console.log("🔌 Extension connected, requesting audio stream");
-            // Request audio stream from extension
-            extensionWebSocketRef.current.send(JSON.stringify({
-              type: 'request_audio_stream'
-            }));
-          }
-          
-          else if (data.type === 'audio_stream') {
-            console.log("🎵 Received audio stream from extension - audio context will be created when first audio data arrives");
-          }
-          
-          else if (data.type === 'audio_data') {
-            // Process incoming audio data
-            if (data.audioData) {
-              console.log(`🎵 Received audio data: ${data.audioData.length} bytes, MIME: ${data.mimeType || 'unknown'}`);
-              
-              // If it's WebM audio, we need to decode it first
-              if (data.mimeType === 'audio/webm;codecs=opus') {
-                console.log(`🎵 Processing WebM audio data...`);
-                processWebMAudioData(data.audioData);
-              } else {
-                // Raw PCM data - add to buffer
-                console.log(`🎵 Processing raw PCM data...`);
-                extensionAudioBufferRef.current.push(...data.audioData);
-              }
-            } else {
-              console.warn(`⚠️ Received audio_data message but no audioData field`);
-            }
-          }
-          
-          else if (data.type === 'heartbeat') {
-            console.log('💓 Heartbeat received from WebSocket server');
-            // Send pong response
-            extensionWebSocketRef.current.send(JSON.stringify({
-              type: 'pong',
-              timestamp: Date.now()
-            }));
-          }
-        } catch (error) {
-          console.error("Error processing extension audio:", error);
-        }
-      };
-      
-      extensionWebSocketRef.current.onerror = (error) => {
-        console.error("Extension WebSocket error:", error);
-      };
-      
-      extensionWebSocketRef.current.onclose = (event) => {
-        console.log(`Extension WebSocket closed - Code: ${event.code}, Reason: ${event.reason}`);
-        
-        // Attempt to reconnect after a short delay
-        if (event.code !== 1000) { // Don't reconnect if it was a normal closure
-          console.log("Attempting to reconnect to extension WebSocket...");
-          setTimeout(() => {
-            if (!extensionWebSocketRef.current || extensionWebSocketRef.current.readyState === WebSocket.CLOSED) {
-              setupExtensionAudioConnection();
-            }
-          }, 2000);
-        }
-      };
-      
-    } catch (error) {
-      console.error("Failed to setup extension audio connection:", error);
-      throw error;
-    }
-  };
-
-  const processWebMAudioData = async (audioData) => {
-    try {
-      // Create audio context if it doesn't exist
-      if (!extensionAudioContextRef.current) {
-        console.log("🎵 Creating audio context for WebM processing...");
-        extensionAudioContextRef.current = new (window.AudioContext || window.webkitAudioContext)({
-          sampleRate: 48000,
-          latencyHint: "interactive",
-        });
-        
-        // Create analyser for extension audio monitoring
-        extensionAnalyserRef.current = extensionAudioContextRef.current.createAnalyser();
-        extensionAnalyserRef.current.fftSize = 2048;
-        extensionAnalyserRef.current.smoothingTimeConstant = 0.9;
-        extensionAnalyserRef.current.minDecibels = -80;
-        extensionAnalyserRef.current.maxDecibels = -20;
-        
-        // Create the audio stream
-        createExtensionAudioStream();
-      }
-
-      // Convert Uint8Array back to ArrayBuffer
-      const arrayBuffer = new Uint8Array(audioData).buffer;
-      
-      // Decode the WebM audio data
-      const audioBuffer = await extensionAudioContextRef.current.decodeAudioData(arrayBuffer);
-      
-      // Convert to PCM data and add to buffer
-      const pcmData = audioBuffer.getChannelData(0);
-      extensionAudioBufferRef.current.push(...Array.from(pcmData));
-      
-      console.log(`🎵 Decoded WebM audio: ${pcmData.length} samples added to buffer`);
-      
-    } catch (error) {
-      console.error("Error processing WebM audio data:", error);
-    }
-  };
-
-  const createExtensionAudioStream = () => {
-    try {
-      // Prevent creating multiple audio streams
-      if (extensionAudioProcessorRef.current) {
-        console.log("🎵 Audio stream already exists, skipping creation");
-        return;
-      }
-      
-      console.log("🎵 Creating continuous audio stream from extension data...");
-      
-      const audioContext = extensionAudioContextRef.current;
-      const sampleRate = audioContext.sampleRate;
-      const bufferSize = 4096;
-      
-      // Create a script processor to generate continuous audio
-      extensionAudioProcessorRef.current = audioContext.createScriptProcessor(bufferSize, 1, 1);
-      
-      let audioDataCount = 0;
-      let silenceCount = 0;
-      
-      extensionAudioProcessorRef.current.onaudioprocess = (event) => {
-        const outputBuffer = event.outputBuffer;
-        const outputData = outputBuffer.getChannelData(0);
-        
-        // Fill output buffer with data from extension
-        let hasAudio = false;
-        for (let i = 0; i < outputData.length; i++) {
-          if (extensionAudioBufferRef.current.length > 0) {
-            outputData[i] = extensionAudioBufferRef.current.shift() || 0;
-            if (Math.abs(outputData[i]) > 0.001) {
-              hasAudio = true;
-            }
-          } else {
-            outputData[i] = 0; // Silence if no data
-          }
-        }
-        
-        // Debug audio levels
-        if (hasAudio) {
-          audioDataCount++;
-          silenceCount = 0;
-          if (audioDataCount % 100 === 0) { // Log every 100 buffers
-            console.log(`🎵 Audio processing: ${audioDataCount} buffers processed, buffer size: ${extensionAudioBufferRef.current.length}`);
-          }
-        } else {
-          silenceCount++;
-          if (silenceCount % 200 === 0) { // Log every 200 silent buffers
-            console.log(`🔇 Audio silence: ${silenceCount} silent buffers, buffer size: ${extensionAudioBufferRef.current.length}`);
-          }
-        }
-      };
-      
-      // Connect to analyser for monitoring
-      extensionAudioProcessorRef.current.connect(extensionAnalyserRef.current);
-      
-      // Create a MediaStream from the processor
-      const destination = audioContext.createMediaStreamDestination();
-      extensionAudioProcessorRef.current.connect(destination);
-      
-      // Store the stream for WebRTC
-      streamRef.current = destination.stream;
-      const [track] = destination.stream.getAudioTracks();
-      trackRef.current = track;
-      
-      // Add audio track to WebRTC
-      pcRef.current.addTrack(track, destination.stream);
-      
-      // Monitor WebRTC connection state
-      pcRef.current.onconnectionstatechange = () => {
-        console.log(`🔌 WebRTC connection state: ${pcRef.current.connectionState}`);
-      };
-      
-      pcRef.current.oniceconnectionstatechange = () => {
-        console.log(`🧊 ICE connection state: ${pcRef.current.iceConnectionState}`);
-      };
-      
-      // Monitor data channel
-      if (dcRef.current) {
-        dcRef.current.onopen = () => {
-          console.log("📡 Data channel opened - Ready for AI communication");
-        };
-        
-        dcRef.current.onclose = () => {
-          console.log("📡 Data channel closed");
-        };
-        
-        dcRef.current.onerror = (error) => {
-          console.error("📡 Data channel error:", error);
-        };
-      }
-      
-      console.log("✅ Extension audio stream created and connected to WebRTC");
-      console.log(`📊 Audio track details:`, {
-        id: track.id,
-        label: track.label,
-        enabled: track.enabled,
-        readyState: track.readyState,
-        settings: track.getSettings()
-      });
-      
-    } catch (error) {
-      console.error("Error creating extension audio stream:", error);
     }
   };
 
@@ -1279,18 +1131,17 @@ CRITICAL RULES:
   };
 
   const monitorAudioLevels = () => {
-    const analyser = extensionAnalyserRef.current || analyserRef.current;
-    if (!analyser) return;
+    if (!analyserRef.current) return;
 
-    const bufferLength = analyser.frequencyBinCount;
+    const bufferLength = analyserRef.current.frequencyBinCount;
     const dataArray = new Uint8Array(bufferLength);
     const frequencyData = new Uint8Array(bufferLength);
 
     const checkAudioLevel = () => {
-      if (!analyser) return;
+      if (!analyserRef.current) return;
 
-      analyser.getByteFrequencyData(dataArray);
-      analyser.getByteTimeDomainData(frequencyData);
+      analyserRef.current.getByteFrequencyData(dataArray);
+      analyserRef.current.getByteTimeDomainData(frequencyData);
 
       // Enhanced volume calculation for headphones
       let sum = 0;
@@ -1576,27 +1427,6 @@ CRITICAL RULES:
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-
-    // Close extension WebSocket
-    if (extensionWebSocketRef.current) {
-      extensionWebSocketRef.current.close();
-      extensionWebSocketRef.current = null;
-    }
-
-    // Stop extension audio processor
-    if (extensionAudioProcessorRef.current) {
-      extensionAudioProcessorRef.current.disconnect();
-      extensionAudioProcessorRef.current = null;
-    }
-
-    // Close extension audio context
-    if (extensionAudioContextRef.current) {
-      extensionAudioContextRef.current.close();
-      extensionAudioContextRef.current = null;
-    }
-
-    // Clear extension audio buffer
-    extensionAudioBufferRef.current = [];
 
     // Close data channel
     if (dcRef.current) {

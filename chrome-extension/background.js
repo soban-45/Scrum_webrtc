@@ -178,6 +178,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Required for async response
   }
   
+  
   // Add any other simple message handlers here if needed
   sendResponse({ success: true, message: "Message received" });
 });
