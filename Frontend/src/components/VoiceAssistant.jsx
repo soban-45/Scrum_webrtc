@@ -21,7 +21,11 @@ import {
 import ConversationDisplay from "./ConversationDisplay";
 import LiveTranscript from "./LiveTranscript";
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
+// Check if we're being opened from the browser extension
+const urlParams = new URLSearchParams(window.location.search);
+const extensionBackendUrl = urlParams.get('backend');
+
+const BACKEND_URL = extensionBackendUrl || import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
 const pulse = keyframes`
   0% { transform: scale(1); opacity: 1; }

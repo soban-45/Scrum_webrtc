@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scrum Voice Assistant</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div class="icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 1C13.1 1 14 1.9 14 3V7C14 8.1 13.1 9 12 9C10.9 9 10 8.1 10 7V3C10 1.9 10.9 1 12 1ZM19 10V7C19 5.9 18.1 5 17 5H15V7H17V10H19ZM7 7V10H9V7H7ZM5 5C3.9 5 3 5.9 3 7V10H5V7H7V5H5ZM12 11C15.87 11 19 14.13 19 18V20H5V18C5 14.13 8.13 11 12 11ZM12 13C9.24 13 7 15.24 7 18V18H17V18C17 15.24 14.76 13 12 13Z" fill="currentColor"/>
+                </svg>
+            </div>
+            <h1>Scrum Voice Assistant</h1>
+        </div>
+        
+        <div class="content">
+            <p class="description">Launch your local Scrum Voice Assistant application</p>
+            
+            <div class="config-section">
+                <label for="serverUrl">Server URL:</label>
+                <input type="text" id="serverUrl" value="http://localhost:8000" placeholder="http://localhost:8000">
+            </div>
+            
+            <div class="status" id="status">
+                <div class="status-indicator" id="statusIndicator"></div>
+                <span id="statusText">Checking server...</span>
+            </div>
+            
+            <button id="launchBtn" class="launch-button" disabled>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M8 5V19L19 12L8 5Z" fill="currentColor"/>
+                </svg>
+                Launch Application
+            </button>
+            
+            <div class="footer">
+                <small>Make sure your Django server is running</small>
+            </div>
+        </div>
+    </div>
+    
+    <script src="popup.js"></script>
+</body>
+</html>
