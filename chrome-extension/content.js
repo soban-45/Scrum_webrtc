@@ -13,9 +13,6 @@ let micAnalyzer = null;
 let systemAnalyzer = null;
 let audioLevelInterval = null;
 
-// WebSocket connection to Voice Assistant
-let websocket = null;
-let audioProcessor = null;
 
 // Create and show the popup card
 function showPopupCard() {
@@ -70,65 +67,6 @@ function createPopupHTML() {
   `;
 }
 
-// WebSocket connection functions
-function connectToVoiceAssistant() {
-  try {
-    console.log("[SCRUM] Connecting to Voice Assistant WebSocket...");
-    
-    websocket = new WebSocket('ws://localhost:8080/extension-audio');
-    
-    websocket.onopen = () => {
-      console.log("[SCRUM] ✅ Connected to Voice Assistant");
-      // Register as extension
-      websocket.send(JSON.stringify({
-        type: 'register_extension'
-      }));
-    };
-    
-    websocket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        
-        if (data.type === 'voiceassistant_connected') {
-          console.log("[SCRUM] 🎤 Voice Assistant is ready");
-        }
-        
-        else if (data.type === 'start_audio_capture') {
-          console.log("[SCRUM] 🎵 Starting audio capture for Voice Assistant");
-          startAudioCapture();
-        }
-        
-        else if (data.type === 'stop_audio_capture') {
-          console.log("[SCRUM] 🛑 Stopping audio capture");
-          stopAudioCapture();
-        }
-        
-      } catch (error) {
-        console.error("[SCRUM] Error processing WebSocket message:", error);
-      }
-    };
-    
-    websocket.onerror = (error) => {
-      console.error("[SCRUM] WebSocket error:", error);
-    };
-    
-    websocket.onclose = () => {
-      console.log("[SCRUM] WebSocket connection closed");
-      websocket = null;
-    };
-    
-  } catch (error) {
-    console.error("[SCRUM] Failed to connect to Voice Assistant:", error);
-  }
-}
-
-function disconnectFromVoiceAssistant() {
-  if (websocket) {
-    websocket.close();
-    websocket = null;
-    console.log("[SCRUM] Disconnected from Voice Assistant");
-  }
-}
 
 // Audio capture functions
 async function startAudioCapture() {
@@ -151,8 +89,6 @@ async function startAudioCapture() {
     // Start audio level monitoring (console only)
     startAudioLevelMonitoring();
     
-    // Start audio processing for Voice Assistant
-    startAudioProcessing();
     
     console.log("[SCRUM] Audio capture started successfully");
     
@@ -366,162 +302,11 @@ function getAudioLevels() {
   return levels;
 }
 
-function startAudioProcessing() {
-  if (!audioContext || !websocket) {
-    console.warn("[SCRUM] Cannot start audio processing - missing audio context or WebSocket");
-    return;
-  }
-
-  try {
-    console.log("[SCRUM] Starting audio processing for Voice Assistant...");
-    
-    // Use the modern approach with MediaRecorder for better compatibility
-    let combinedStream = null;
-    
-    // Create a combined stream from microphone and system audio
-    if (micStream && systemStream) {
-      // Combine both streams
-      const micTracks = micStream.getAudioTracks();
-      const systemTracks = systemStream.getAudioTracks();
-      combinedStream = new MediaStream([...micTracks, ...systemTracks]);
-    } else if (micStream) {
-      combinedStream = micStream;
-    } else if (systemStream) {
-      combinedStream = systemStream;
-    }
-    
-    if (!combinedStream) {
-      console.error("[SCRUM] No audio streams available for processing");
-      return;
-    }
-    
-    // Use MediaRecorder for audio capture (more reliable than ScriptProcessor)
-    const mediaRecorder = new MediaRecorder(combinedStream, {
-      mimeType: 'audio/webm;codecs=opus',
-      audioBitsPerSecond: 128000
-    });
-    
-    let audioChunks = [];
-    
-    mediaRecorder.ondataavailable = (event) => {
-      if (event.data.size > 0) {
-        audioChunks.push(event.data);
-        
-        // Convert blob to array buffer and send
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (websocket && websocket.readyState === WebSocket.OPEN) {
-            const arrayBuffer = reader.result;
-            const uint8Array = new Uint8Array(arrayBuffer);
-            
-            websocket.send(JSON.stringify({
-              type: 'audio_data',
-              audioData: Array.from(uint8Array),
-              timestamp: Date.now(),
-              sampleRate: audioContext.sampleRate,
-              mimeType: 'audio/webm;codecs=opus'
-            }));
-          }
-        };
-        reader.readAsArrayBuffer(event.data);
-      }
-    };
-    
-    mediaRecorder.onerror = (error) => {
-      console.error("[SCRUM] MediaRecorder error:", error);
-    };
-    
-    // Start recording with small time slices for real-time streaming
-    mediaRecorder.start(100); // Record in 100ms chunks
-    
-    // Store the media recorder for cleanup
-    audioProcessor = mediaRecorder;
-    
-    console.log("[SCRUM] Audio processing started successfully with MediaRecorder");
-    
-  } catch (error) {
-    console.error("[SCRUM] Error starting audio processing:", error);
-    
-    // Fallback to the old method if MediaRecorder fails
-    console.log("[SCRUM] Falling back to ScriptProcessor method...");
-    startAudioProcessingFallback();
-  }
-}
-
-function startAudioProcessingFallback() {
-  try {
-    console.log("[SCRUM] Starting fallback audio processing...");
-    
-    // Create a processor node to capture audio data (deprecated but functional)
-    const bufferSize = 4096;
-    audioProcessor = audioContext.createScriptProcessor(bufferSize, 1, 1);
-    
-    // Connect microphone to processor
-    if (micStream) {
-      const micSource = audioContext.createMediaStreamSource(micStream);
-      micSource.connect(audioProcessor);
-    }
-    
-    // Connect system audio to processor
-    if (systemStream) {
-      const systemSource = audioContext.createMediaStreamSource(systemStream);
-      systemSource.connect(audioProcessor);
-    }
-    
-    // Process audio data
-    audioProcessor.onaudioprocess = (event) => {
-      if (!websocket || websocket.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      
-      try {
-        const inputBuffer = event.inputBuffer;
-        const inputData = inputBuffer.getChannelData(0);
-        
-        // Convert Float32Array to ArrayBuffer for transmission
-        const audioData = new Float32Array(inputData);
-        const arrayBuffer = audioData.buffer.slice(audioData.byteOffset, audioData.byteOffset + audioData.byteLength);
-        
-        // Send audio data to Voice Assistant
-        websocket.send(JSON.stringify({
-          type: 'audio_data',
-          audioData: Array.from(new Uint8Array(arrayBuffer)),
-          timestamp: Date.now(),
-          sampleRate: audioContext.sampleRate
-        }));
-        
-      } catch (error) {
-        console.error("[SCRUM] Error processing audio data:", error);
-      }
-    };
-    
-    console.log("[SCRUM] Fallback audio processing started successfully");
-    
-  } catch (error) {
-    console.error("[SCRUM] Error starting fallback audio processing:", error);
-  }
-}
-
-function stopAudioProcessing() {
-  if (audioProcessor) {
-    if (audioProcessor.stop) {
-      // MediaRecorder
-      audioProcessor.stop();
-    } else {
-      // ScriptProcessor
-      audioProcessor.disconnect();
-    }
-    audioProcessor = null;
-    console.log("[SCRUM] Audio processing stopped");
-  }
-}
 
 async function stopAudioCapture() {
   try {
     console.log("[SCRUM] Stopping audio capture...");
     
-    // Stop audio processing
-    stopAudioProcessing();
     
     // Stop audio level monitoring
     if (audioLevelInterval) {
@@ -695,8 +480,6 @@ function setupPopupEventListeners(popup) {
 
       activeMediaStream = await navigator.mediaDevices.getUserMedia(constraints);
 
-      // Connect to Voice Assistant
-      connectToVoiceAssistant();
 
       // Start audio capture after getting the media stream
       await startAudioCapture();
@@ -741,8 +524,6 @@ function setupPopupEventListeners(popup) {
     }
     activeMediaStream = null;
 
-    // Disconnect from Voice Assistant
-    disconnectFromVoiceAssistant();
 
     isSessionActive = false;
     console.log("[SCRUM] Session stopped and capture cleaned up");
