@@ -17,6 +17,8 @@ import {
   PlayArrow,
   People as PeopleIcon,
   Download as DownloadIcon,
+  VolumeUp as VolumeUpIcon,
+  MicOff as MicOffIcon,
 } from "@mui/icons-material";
 import ConversationDisplay from "./ConversationDisplay";
 import LiveTranscript from "./LiveTranscript";
@@ -94,6 +96,14 @@ function VoiceAssistant() {
   const [projectList, setProjectList] = useState([]);
   const [selectedProject, setSelectedProject] = useState(null);
   const [projectDetails, setProjectDetails] = useState(null);
+
+  // Audio Capture System
+  const [audioCaptureActive, setAudioCaptureActive] = useState(false);
+  const [capturedStreams, setCapturedStreams] = useState({ micStream: null, systemStream: null, tab: null });
+  
+  // Combined audio stream for WebRTC
+  const [combinedAudioStream, setCombinedAudioStream] = useState(null);
+  const [audioMixerContext, setAudioMixerContext] = useState(null);
   const [memberIndex, setMemberIndex] = useState(0);
   const [members, setMembers] = useState([]);
   const [standupResults, setStandupResults] = useState([]);
@@ -469,49 +479,22 @@ CRITICAL RULES:
 
   const setupWebRTC = async () => {
     try {
-      // Enhanced microphone settings optimized for headphones
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: 48000,
-          channelCount: 1,
-          latency: 0.01,
-          volume: 0.7, // Reduced volume to prevent feedback with headphones
-          // Chrome-specific enhanced settings for headphones
-          googEchoCancellation: true,
-          googAutoGainControl: true,
-          googNoiseSuppression: true,
-          googHighpassFilter: true,
-          googEchoCancellation2: true,
-          googDAEchoCancellation: true,
-          googTypingNoiseDetection: true,
-          googBeamforming: true,
-          googArrayGeometry: true,
-          googAudioMirroring: false,
-          // Additional headphone-specific settings
-          googNoiseSuppression2: true,
-          googEchoCancellation3: true,
-          googAecRefDelay: 0.01,
-          googAecExtendedFilter: true,
-        },
-      });
-
+      // Only use combined Google Meet audio stream - no fallbacks
+      if (!combinedAudioStream || !audioCaptureActive) {
+        throw new Error("Google Meet audio capture is required. Please start audio capture first.");
+      }
+      
+      console.log("[WEBRTC] Using combined Google Meet audio stream");
+      const stream = combinedAudioStream;
+      const track = stream.getAudioTracks()[0];
       streamRef.current = stream;
-      const [track] = stream.getAudioTracks();
       trackRef.current = track;
-      console.log(
-        "Microphone access granted with headphone optimization:",
-        track.label,
-      );
+      console.log("Combined Google Meet audio stream ready for WebRTC:", track.label);
 
-      // Enhanced audio processing pipeline for headphones
-      audioContextRef.current = new (window.AudioContext ||
-        window.webkitAudioContext)({
-        sampleRate: 48000,
-        latencyHint: "interactive",
-      });
+      // Enhanced audio processing pipeline for Google Meet audio
+      // Use the existing audio context from the Google Meet audio mixer
+      audioContextRef.current = audioMixerContext;
+      console.log("[WEBRTC] Using Google Meet audio context from mixer");
 
       const source = audioContextRef.current.createMediaStreamSource(stream);
 
@@ -1432,6 +1415,11 @@ CRITICAL RULES:
       streamRef.current = null;
     }
 
+    // Stop combined audio stream if it exists
+    if (combinedAudioStream) {
+      combinedAudioStream.getTracks().forEach((track) => track.stop());
+    }
+
     // Close data channel
     if (dcRef.current) {
       dcRef.current.close();
@@ -1450,9 +1438,227 @@ CRITICAL RULES:
       audioContextRef.current = null;
     }
 
+    // Close audio mixer context
+    if (audioMixerContext) {
+      audioMixerContext.close();
+    }
+
     setSessionConfigured(false);
     setIsAssistantSpeaking(false);
     setCurrentAssistantText("");
+  };
+
+  // Audio Capture System Functions
+  const handleStartCapture = async () => {
+    console.log("[SCRUM] User clicked Start Capture button - starting direct capture");
+    setAudioCaptureActive(true);
+    
+    try {
+      // Start audio capture directly
+      const micStream = await captureMicrophone();
+      const systemStream = await captureSystemAudio();
+      
+      // Update captured streams
+      setCapturedStreams({ micStream, systemStream, tab: { title: 'Current Tab', id: 'current' } });
+      
+      // Create combined audio stream for WebRTC
+      const audioMixer = combineAudioStreams(micStream, systemStream);
+      setCombinedAudioStream(audioMixer.stream);
+      setAudioMixerContext(audioMixer.audioContext);
+      
+      // Audio capture complete - no monitoring needed
+      
+      console.log("[SCRUM] Audio capture setup complete with combined stream");
+    } catch (error) {
+      console.error("[SCRUM] Audio capture failed:", error);
+      setAudioCaptureActive(false);
+    }
+  };
+
+
+
+  // Audio stream combiner for Google Meet audio
+  const combineAudioStreams = (micStream, systemStream) => {
+    if (!micStream || !systemStream) {
+      throw new Error('Both microphone and Google Meet audio streams are required for combination');
+    }
+
+    console.log("[AUDIO_COMBINER] Combining Google Meet audio streams:", {
+      micStream: !!micStream,
+      systemStream: !!systemStream,
+      micTracks: micStream.getAudioTracks().length,
+      systemTracks: systemStream.getAudioTracks().length
+    });
+
+    // Create a new audio context for mixing
+    const audioContext = new (window.AudioContext || window.webkitAudioContext)({
+      sampleRate: 48000,
+      latencyHint: 'interactive'
+    });
+
+    // Create a destination for the mixed audio
+    const destination = audioContext.createMediaStreamDestination();
+    
+    // Add microphone audio (required)
+    const micSource = audioContext.createMediaStreamSource(micStream);
+    const micGain = audioContext.createGain();
+    micGain.gain.value = 0.8; // Slightly lower volume for user mic
+    micSource.connect(micGain);
+    micGain.connect(destination);
+    console.log("[AUDIO_COMBINER] Microphone audio connected");
+
+    // Add Google Meet audio (required)
+    const systemSource = audioContext.createMediaStreamSource(systemStream);
+    const systemGain = audioContext.createGain();
+    systemGain.gain.value = 0.9; // Higher volume for Google Meet audio
+    systemSource.connect(systemGain);
+    systemGain.connect(destination);
+    console.log("[AUDIO_COMBINER] Google Meet audio connected");
+
+    // Create a combined stream
+    const combinedStream = destination.stream;
+    
+    console.log("[AUDIO_COMBINER] Combined stream created:", {
+      id: combinedStream.id,
+      tracks: combinedStream.getAudioTracks().length,
+      trackLabels: combinedStream.getAudioTracks().map(track => track.label)
+    });
+
+    return {
+      stream: combinedStream,
+      audioContext: audioContext,
+      destination: destination
+    };
+  };
+
+  // Simplified audio capture functions
+  const captureMicrophone = async () => {
+    try {
+      console.log("[SCRUM] Starting microphone capture...");
+      
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          sampleRate: 44100,
+          channelCount: 1,
+          latency: 0.01
+        },
+        video: false
+      });
+
+      console.log("[SCRUM] Microphone captured successfully:", {
+        id: stream.id,
+        tracks: stream.getAudioTracks().length,
+        trackLabels: stream.getAudioTracks().map(track => track.label)
+      });
+
+      return stream;
+    } catch (error) {
+      console.error("[SCRUM] Microphone capture failed:", error);
+      if (error.name === 'NotAllowedError') {
+        throw new Error('Microphone access denied. Please allow microphone permissions.');
+      }
+      throw new Error(`Failed to capture microphone: ${error.message}`);
+    }
+  };
+
+  const captureSystemAudio = async () => {
+    try {
+      console.log("[SCRUM] Starting system audio capture...");
+      
+      // Check if getDisplayMedia is available
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        throw new Error('getDisplayMedia is not supported in this browser');
+      }
+      
+      // Try Display Media API (most reliable for tab audio)
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          sampleRate: 44100
+        },
+        video: { 
+          width: { ideal: 1 }, 
+          height: { ideal: 1 }
+        }
+      });
+
+      console.log("[SCRUM] Display Media stream created:", {
+        id: stream.id,
+        videoTracks: stream.getVideoTracks().length,
+        audioTracks: stream.getAudioTracks().length
+      });
+
+      // Remove video tracks, keep only audio
+      stream.getVideoTracks().forEach(track => {
+        console.log("[SCRUM] Stopping video track:", track.label);
+        track.stop();
+        stream.removeTrack(track);
+      });
+
+      // Verify we have audio tracks
+      const audioTracks = stream.getAudioTracks();
+      console.log("[SCRUM] Audio tracks after video removal:", audioTracks.length);
+      
+      if (audioTracks.length === 0) {
+        throw new Error('No audio tracks found. Please ensure "Share tab audio" is enabled when selecting the tab.');
+      }
+
+      // Log audio track details
+      audioTracks.forEach((track, index) => {
+        console.log(`[SCRUM] Audio track ${index}:`, {
+          label: track.label,
+          enabled: track.enabled,
+          muted: track.muted,
+          readyState: track.readyState,
+          settings: track.getSettings()
+        });
+      });
+
+      console.log("[SCRUM] Display Media capture successful:", {
+        id: stream.id,
+        audioTracks: audioTracks.length,
+        trackLabels: audioTracks.map(track => track.label)
+      });
+
+      return stream;
+    } catch (error) {
+      console.error("[SCRUM] Google Meet audio capture failed:", error);
+      throw new Error(`Google Meet audio capture failed: ${error.message}. Please ensure you select a Google Meet tab and enable "Share tab audio".`);
+    }
+  };
+
+
+
+  const handleStopCapture = () => {
+    console.log("[SCRUM] Stopping audio capture");
+    
+    // Stop all audio streams
+    if (capturedStreams.micStream) {
+      capturedStreams.micStream.getTracks().forEach(track => track.stop());
+    }
+    if (capturedStreams.systemStream) {
+      capturedStreams.systemStream.getTracks().forEach(track => track.stop());
+    }
+    
+    // Stop combined audio stream
+    if (combinedAudioStream) {
+      combinedAudioStream.getTracks().forEach(track => track.stop());
+    }
+    
+    // Close audio mixer context
+    if (audioMixerContext) {
+      audioMixerContext.close();
+    }
+    
+    setAudioCaptureActive(false);
+    setCapturedStreams({ micStream: null, systemStream: null, tab: null });
+    setCombinedAudioStream(null);
+    setAudioMixerContext(null);
   };
 
   return (
@@ -1473,17 +1679,60 @@ CRITICAL RULES:
           mb: 2,
         }}
       >
-        <Typography
-          variant="h4"
-          sx={{
-            fontWeight: 700,
-            background: "linear-gradient(45deg, #6c5ce7 30%, #00cec9 90%)",
-            WebkitBackgroundClip: "text",
-            WebkitTextFillColor: "transparent",
-          }}
-        >
-          Standup Assistant
-        </Typography>
+         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+           <Typography
+             variant="h4"
+             sx={{
+               fontWeight: 700,
+               background: "linear-gradient(45deg, #6c5ce7 30%, #00cec9 90%)",
+               WebkitBackgroundClip: "text",
+               WebkitTextFillColor: "transparent",
+             }}
+           >
+             Standup Assistant
+           </Typography>
+           
+           {/* Audio Capture Button */}
+           <Button
+             variant="outlined"
+             onClick={audioCaptureActive ? handleStopCapture : handleStartCapture}
+             disabled={!emailSubmitted || !projectDetails || members.length === 0}
+             startIcon={audioCaptureActive ? <Stop fontSize="small" /> : <Mic fontSize="small" />}
+             sx={{ 
+               py: 1.5,
+               borderRadius: 2,
+               textTransform: 'none',
+               fontSize: '1rem',
+               alignSelf: 'flex-start',
+               borderColor: audioCaptureActive ? 'error.main' : 
+                          (!emailSubmitted || !projectDetails || members.length === 0) ? 'grey.400' : 'primary.main',
+               color: audioCaptureActive ? 'error.main' : 
+                      (!emailSubmitted || !projectDetails || members.length === 0) ? 'grey.500' : 'primary.main',
+               '&:hover': {
+                 borderColor: audioCaptureActive ? 'error.dark' : 
+                             (!emailSubmitted || !projectDetails || members.length === 0) ? 'grey.400' : 'primary.dark',
+                 backgroundColor: audioCaptureActive ? 'error.50' : 
+                                 (!emailSubmitted || !projectDetails || members.length === 0) ? 'grey.50' : 'primary.50'
+               }
+             }}
+           >
+             {audioCaptureActive ? 'Stop Google Meet Capture' : 'Start Google Meet Audio Capture'}
+           </Button>
+           
+           {/* Audio Capture Hint */}
+           {!audioCaptureActive && emailSubmitted && projectDetails && members.length > 0 && (
+             <Typography variant="caption" sx={{ color: "text.secondary", mt: 1, display: 'block' }}>
+               ⚠️ Required: Start Google Meet audio capture before beginning the conversation
+             </Typography>
+           )}
+           
+           {/* Disabled State Hint */}
+           {!audioCaptureActive && (!emailSubmitted || !projectDetails || members.length === 0) && (
+             <Typography variant="caption" sx={{ color: "text.disabled", mt: 1, display: 'block' }}>
+               ⚠️ Please fill in email and select a project to enable audio capture
+             </Typography>
+           )}
+         </Box>
 
         <Box sx={{ display: "flex", gap: 1 }}>
           <IconButton
@@ -1508,6 +1757,7 @@ CRITICAL RULES:
           >
             <Stop fontSize="large" />
           </IconButton>
+
 
           {showDownloadButton && (
             <IconButton
@@ -1868,6 +2118,8 @@ CRITICAL RULES:
             "📊 Standup complete - Download Excel file available"}
         </Typography>
       </Box>
+
+
     </Box>
   );
 }
