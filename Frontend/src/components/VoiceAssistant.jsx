@@ -109,6 +109,7 @@ function VoiceAssistant() {
   const [standupResults, setStandupResults] = useState([]);
   const [lastPlans, setLastPlans] = useState({});
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isEndingConversation, setIsEndingConversation] = useState(false);
   const [showDownloadButton, setShowDownloadButton] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [emailSubmitted, setEmailSubmitted] = useState(false);
@@ -1045,27 +1046,94 @@ CRITICAL RULES:
           setConversation((prev) => [...prev, assistantMsg]);
           console.log("✅ Added AI message to conversation:", finalTranscript);
 
-          // Check for member transition
+          // Check for member transition using intelligent name detection
           const lower = finalTranscript.toLowerCase();
-          if (
-            lower.includes("thanks") ||
-            lower.includes("moving to the next member") ||
-            lower.includes("next person") ||
-            lower.includes("next member") ||
-            lower.includes("moving to") ||
-            lower.includes("let me move to") ||
-            lower.includes("next:") ||
-            (lower.includes("next") &&
-              (lower.includes("member") || lower.includes("person")))
-          ) {
+          const currentMember = members[memberIndex];
+          const nextMember = members[memberIndex + 1];
+          
+          console.log(`🔍 Member transition check - Current index: ${memberIndex}`);
+          console.log(`Members array:`, members.map((m, i) => `${i}: ${m.name}`));
+          console.log(`Current member: ${currentMember?.name || 'Unknown'}`);
+          console.log(`Next member: ${nextMember?.name || 'None'}`);
+          
+          // Method 1: Check if AI mentions the next member's name
+          let shouldTransition = false;
+          let transitionReason = "";
+          
+          if (nextMember) {
+            const nextMemberName = nextMember.name.toLowerCase();
+            console.log(`🔍 Checking for next member name: "${nextMemberName}" in: "${lower}"`);
+            
+            // Try exact match first
+            if (lower.includes(nextMemberName)) {
+              shouldTransition = true;
+              transitionReason = `AI mentioned next member: ${nextMember.name}`;
+              console.log(`✅ Found exact next member name match: ${nextMember.name}`);
+            } else {
+              // Try partial match (first name only)
+              const firstName = nextMemberName.split(' ')[0];
+              if (lower.includes(firstName)) {
+                shouldTransition = true;
+                transitionReason = `AI mentioned next member (first name): ${nextMember.name}`;
+                console.log(`✅ Found first name match: ${firstName} for ${nextMember.name}`);
+              } else {
+                console.log(`❌ Next member name "${nextMemberName}" not found in transcript`);
+                console.log(`❌ First name "${firstName}" also not found`);
+              }
+            }
+          } else {
+            console.log(`⚠️ No next member available (current index: ${memberIndex}, total: ${members.length})`);
+          }
+          
+          // Method 2: Check for transition keywords (fallback)
+          if (!shouldTransition) {
+            const transitionKeywords = [
+              "thanks",
+              "moving to the next member",
+              "next person", 
+              "next member",
+              "moving to",
+              "let me move to",
+              "next:",
+              "on to",
+              "now",
+              "let's move to",
+              "switching to",
+              "handing over to"
+            ];
+            
+            for (const keyword of transitionKeywords) {
+              if (lower.includes(keyword)) {
+                shouldTransition = true;
+                transitionReason = `Detected transition keyword: ${keyword}`;
+                break;
+              }
+            }
+          }
+          
+          // Method 3: Check for "next" + member/person context
+          if (!shouldTransition && lower.includes("next") && 
+              (lower.includes("member") || lower.includes("person"))) {
+            shouldTransition = true;
+            transitionReason = "Detected 'next member/person' context";
+          }
+          
+          if (shouldTransition) {
             console.log(
               "🔄 Detected member transition in AI response:",
               finalTranscript,
             );
+            console.log(`Transition reason: ${transitionReason}`);
             console.log(
               `Current member index: ${memberIndex}, Total members: ${members.length}`,
             );
+            if (nextMember) {
+              console.log(`Next member will be: ${nextMember.name}`);
+            }
+            console.log(`🚀 Calling handleMemberTransition()...`);
             handleMemberTransition();
+          } else {
+            console.log(`❌ No transition detected for this response`);
           }
         }
         setCurrentAssistantText("");
@@ -1104,8 +1172,14 @@ CRITICAL RULES:
   };
 
   const handleMemberTransition = () => {
+    console.log(`🔄 handleMemberTransition called - Current index: ${memberIndex}, Total members: ${members.length}`);
+    console.log(`Current member: ${members[memberIndex]?.name || 'Unknown'}`);
+    
     const nextIndex = memberIndex + 1;
+    console.log(`Next index will be: ${nextIndex}`);
+    
     if (nextIndex < members.length) {
+      console.log(`✅ Moving to next member: ${members[nextIndex]?.name}`);
       setMemberIndex(nextIndex);
       console.log(
         `🔄 Moved to member ${nextIndex + 1} of ${members.length}: ${members[nextIndex]?.name}`,
@@ -1364,8 +1438,15 @@ CRITICAL RULES:
   };
 
   const endConversation = async () => {
+    setIsEndingConversation(true);
     setIsStopped(true);
     setIsListening(false);
+
+    // Stop screen sharing and audio capture
+    if (audioCaptureActive) {
+      console.log("[END_CONVERSATION] Stopping Google Meet audio capture");
+      handleStopCapture();
+    }
 
     // Send final data to backend
     try {
@@ -1389,6 +1470,8 @@ CRITICAL RULES:
       }
     } catch (err) {
       console.error("Save Error:", err);
+    } finally {
+      setIsEndingConversation(false);
     }
 
     cleanupWebRTC();
@@ -1749,13 +1832,26 @@ CRITICAL RULES:
           <IconButton
             color="error"
             onClick={endConversation}
-            disabled={conversation.length === 0 || isStopped}
+            disabled={conversation.length === 0 || isStopped || isEndingConversation}
             sx={{
               bgcolor: "error.light",
               "&:hover": { bgcolor: "error.main", color: "white" },
             }}
           >
-            <Stop fontSize="large" />
+            {isEndingConversation ? (
+              <LinearProgress 
+                sx={{ 
+                  width: 24, 
+                  height: 24, 
+                  borderRadius: '50%',
+                  '& .MuiLinearProgress-bar': {
+                    borderRadius: '50%'
+                  }
+                }} 
+              />
+            ) : (
+              <Stop fontSize="large" />
+            )}
           </IconButton>
 
 
@@ -1980,22 +2076,13 @@ CRITICAL RULES:
                       gap: 1,
                       p: 1,
                       borderRadius: 1,
-                      bgcolor:
-                        index === memberIndex
-                          ? "primary.light"
-                          : "background.paper",
+                      bgcolor: "background.paper",
                       boxShadow: 1,
-                      border: index === memberIndex ? "2px solid" : "none",
-                      borderColor:
-                        index === memberIndex ? "primary.main" : "transparent",
                     }}
                   >
                     <Avatar
                       sx={{
-                        bgcolor:
-                          index === memberIndex
-                            ? "primary.main"
-                            : "secondary.main",
+                        bgcolor: "secondary.main",
                         width: 32,
                         height: 32,
                       }}
@@ -2005,7 +2092,6 @@ CRITICAL RULES:
                     <Box>
                       <Typography variant="body2" sx={{ fontWeight: 500 }}>
                         {emp.employee_name}
-                        {index === memberIndex && " (Current)"}
                       </Typography>
                       <Typography
                         variant="caption"
@@ -2107,14 +2193,17 @@ CRITICAL RULES:
         )}
 
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          {isAssistantSpeaking && "🎙️ AI is speaking - Microphone muted"}
-          {isListening && !isAssistantSpeaking && "👂 Listening - Speak now"}
+          {isEndingConversation && "💾 Saving standup data and preparing download..."}
+          {isAssistantSpeaking && !isEndingConversation && "🎙️ AI is speaking - Microphone muted"}
+          {isListening && !isAssistantSpeaking && !isEndingConversation && "👂 Listening - Speak now"}
           {!isListening &&
             !isAssistantSpeaking &&
+            !isEndingConversation &&
             sessionConfigured &&
             "⏸️ Your turn to speak"}
           {showDownloadButton &&
             !isListening &&
+            !isEndingConversation &&
             "📊 Standup complete - Download Excel file available"}
         </Typography>
       </Box>

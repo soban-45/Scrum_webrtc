@@ -71,7 +71,7 @@ def save_standup_data(standup_list, excel_target):
         return
 
     df_new = pd.DataFrame([{
-        "Date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "Date": s.get("date", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         "Project Name": s.get("project_name", "Not specified"),
         "Name": s.get("name", "Not specified"),
         "Employee ID": s.get("employee_id", "Not specified"),
@@ -81,13 +81,14 @@ def save_standup_data(standup_list, excel_target):
         "Summary": s.get("summary", "")
     } for s in standup_list])
 
-    if isinstance(excel_target, str) and os.path.exists(excel_target):
+    if hasattr(excel_target, "write"):
+        # In-memory write (for download)
+        df_new.to_excel(excel_target, index=False)
+    elif isinstance(excel_target, str) and os.path.exists(excel_target):
+        # File path write (legacy support)
         df_existing = pd.read_excel(excel_target)
         df_combined = pd.concat([df_existing, df_new], ignore_index=True)
         df_combined.to_excel(excel_target, index=False)
-    elif hasattr(excel_target, "write"):
-        # In-memory write
-        df_new.to_excel(excel_target, index=False)
     else:
-        # Initial creation
+        # Initial creation (legacy support)
         df_new.to_excel(excel_target, index=False)

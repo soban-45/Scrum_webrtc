@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useEffect } from 'react';
 import { 
   Box, 
   Typography, 
@@ -36,7 +36,7 @@ const MessageItem = ({ message }) => {
       <ListItemText
         primary={
           <Typography variant="subtitle2" color="text.primary">
-            {message.role === 'assistant' ? 'Assistant' : 'You'}
+            {message.role === 'assistant' ? 'Assistant' : 'User'}
           </Typography>
         }
         secondary={
@@ -54,6 +54,26 @@ const MessageItem = ({ message }) => {
 };
 
 function ConversationDisplay({ conversation }) {
+  const scrollRef = useRef(null);
+  const messagesEndRef = useRef(null);
+
+  // Auto-scroll to bottom when new messages are added
+  useEffect(() => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ 
+        behavior: 'smooth',
+        block: 'end'
+      });
+    }
+  }, [conversation]);
+
+  // Auto-scroll to bottom when component mounts or conversation changes
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [conversation]);
+
   return (
     <Paper elevation={0} sx={{
       flexGrow: 1,
@@ -63,7 +83,7 @@ function ConversationDisplay({ conversation }) {
       background: 'rgba(255, 255, 255, 0.8)',
       backdropFilter: 'blur(10px)',
       border: '1px solid rgba(255, 255, 255, 0.2)',
-    }}>
+    }} ref={scrollRef}>
       {conversation.filter(msg => msg.role !== 'system').length === 0 ? (
         <Box sx={{
           display: 'flex',
@@ -82,6 +102,8 @@ function ConversationDisplay({ conversation }) {
           {conversation.filter(msg => msg.role !== 'system').map((message, index) => (
             <MessageItem key={index} message={message} />
           ))}
+          {/* Invisible element to scroll to */}
+          <div ref={messagesEndRef} />
         </List>
       )}
     </Paper>

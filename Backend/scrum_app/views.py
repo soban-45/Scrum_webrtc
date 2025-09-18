@@ -53,27 +53,7 @@ class EndConversationView(APIView):
                     None)
                 entry["employee_id"] = emp.employee_id if emp else "Not specified"
 
-            # ✅ Determine Excel file path
-            excel_dir = os.path.join(settings.MEDIA_ROOT, "project_excels")
-            os.makedirs(excel_dir, exist_ok=True)
-            excel_filename = f"standup_{project.project_id}.xlsx"
-            excel_path = os.path.join(excel_dir, excel_filename)
-
-            if not project.excel_file or not os.path.exists(project.excel_file.path):
-                excel_buffer = BytesIO()
-                save_standup_data(standup_data, excel_buffer)  # Modified to accept file-like objects
-                excel_buffer.seek(0)
-
-                # Save to FileField
-                project.excel_file.save(excel_filename, File(excel_buffer))
-                project.save()
-                excel_path = project.excel_file.path
-            else:
-                # Use existing file path for appending
-                excel_path = project.excel_file.path
-                save_standup_data(standup_data, excel_path)
-
-            # ✅ Save entries to DB
+            # ✅ Save entries to DB only (fast)
             for entry in standup_data:
                 employee = next(
                     (e for e in project.employees.all()
@@ -276,20 +256,42 @@ class DownloadExcelView(APIView):
         try:
             project = Project.objects.get(project_id=project_id)
 
-            if not project.excel_file or not os.path.exists(project.excel_file.path):
-                return Response({"error": "Excel file not found for this project"}, status=404)
+            # Get all standup entries for this project from database
+            standup_entries = StandupEntry.objects.filter(project=project).order_by('date')
+            
+            if not standup_entries.exists():
+                return Response({"error": "No standup data found for this project"}, status=404)
 
-            with open(project.excel_file.path, 'rb') as excel_file:
-                response = HttpResponse(
-                    excel_file.read(),
-                    content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-                )
-                filename = os.path.basename(project.excel_file.name)
-                response['Content-Disposition'] = f'attachment; filename="{filename}"'
-                response['Content-Length'] = os.path.getsize(project.excel_file.path)
-                return response
+            # Convert database entries to the format expected by save_standup_data
+            standup_data = []
+            for entry in standup_entries:
+                standup_data.append({
+                    "project_name": project.project_name,
+                    "name": entry.employee.employee_name if entry.employee else "Unknown",
+                    "employee_id": entry.employee.employee_id if entry.employee else "Not specified",
+                    "completed_yesterday": entry.completed_yesterday,
+                    "plan_today": entry.plan_today,
+                    "blockers": entry.blockers,
+                    "summary": entry.summary,
+                    "date": entry.date.strftime("%Y-%m-%d %H:%M:%S") if entry.date else ""
+                })
+
+            # Generate Excel file in memory
+            excel_buffer = BytesIO()
+            save_standup_data(standup_data, excel_buffer)
+            excel_buffer.seek(0)
+
+            # Create response
+            response = HttpResponse(
+                excel_buffer.read(),
+                content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            )
+            filename = f"standup_{project.project_id}.xlsx"
+            response['Content-Disposition'] = f'attachment; filename="{filename}"'
+            response['Content-Length'] = len(excel_buffer.getvalue())
+            return response
 
         except Project.DoesNotExist:
             return Response({"error": "Project not found"}, status=404)
         except Exception as e:
-            return Response({"error": f"Failed to download Excel file: {str(e)}"}, status=500)
+            return Response({"error": f"Failed to generate Excel file: {str(e)}"}, status=500)
